@@ -160,10 +160,17 @@ class DashboardController extends Controller
             ];
 
             $dataStatusGudang = DB::table('pengiriman_gudang')
-                ->select('status_pengiriman')
+                ->join(
+                    'sales_orders',
+                    'pengiriman_gudang.sales_order_id',
+                    '=',
+                    'sales_orders.id'
+                )
+                ->where('sales_orders.status', '!=', 'Cancelled')
+                ->select('pengiriman_gudang.status_pengiriman')
                 ->selectRaw('COUNT(*) AS total_order')
-                ->whereIn('status_pengiriman', $statusGudang)
-                ->groupBy('status_pengiriman')
+                ->whereIn('pengiriman_gudang.status_pengiriman', $statusGudang)
+                ->groupBy('pengiriman_gudang.status_pengiriman')
                 ->get()
                 ->keyBy('status_pengiriman');
 
@@ -193,6 +200,7 @@ class DashboardController extends Controller
                     '=',
                     'sales_orders.id'
                 )
+                ->where('sales_orders.status', '!=', 'Cancelled')
                 ->whereIn(
                     'pengiriman_gudang.status_pengiriman',
                     $statusGudang

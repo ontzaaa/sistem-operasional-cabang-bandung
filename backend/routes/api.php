@@ -3,6 +3,7 @@
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DashboardAccessController;
 use App\Http\Controllers\Api\DashboardController;
+use App\Http\Controllers\Api\GudangController;
 use App\Http\Controllers\Api\ImportController;
 use App\Http\Controllers\Api\MasterDataController;
 use App\Http\Controllers\Api\ProfileController;
@@ -64,10 +65,14 @@ Route::middleware('auth:sanctum')->group(function () {
     });
 
     // --------------------------------------------------------
-    // GUDANG & ADMIN — akan diisi saat modul gudang dikerjakan
+    // GUDANG & ADMIN
     // --------------------------------------------------------
-    Route::middleware('divisi:gudang,admin')->group(function () {
-        // Route::get('/picking-list', ...);
-        // Route::get('/surat-jalan', ...);
+    Route::middleware('divisi:gudang,admin')->prefix('gudang')->group(function () {
+        Route::get('/so-masuk',                   [GudangController::class, 'soMasuk']);
+        Route::post('/terima-so/{salesOrderId}',  [GudangController::class, 'terimaSo']);
+        Route::get('/pengiriman',                 [GudangController::class, 'index']);
+        Route::get('/pengiriman/{id}/picking-list', [GudangController::class, 'pickingList']);
+        Route::patch('/pengiriman/{id}/status',   [GudangController::class, 'updateStatus']);
+        Route::get('/pengiriman/{id}/surat-jalan', [GudangController::class, 'suratJalan']);
     });
 });
