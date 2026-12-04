@@ -1,10 +1,7 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState } from 'react'
 import {
-  User,
-  Lock,
   Eye,
   EyeOff,
-  ArrowRight,
   AlertCircle,
   CheckCircle,
   Loader2
@@ -29,20 +26,8 @@ export default function LoginForm({
     password: ''
   })
 
-  // State Loading & Micro-Steps Validasi Akun
   const [isValidating, setIsValidating] = useState(false)
-  const [loadingStepText, setLoadingStepText] = useState('Menghubungkan ke server...')
-  const [loadingProgress, setLoadingProgress] = useState(25)
   const [loginError, setLoginError] = useState('')
-
-  const timerRef = useRef([])
-
-  // Cleanup timers on unmount
-  useEffect(() => {
-    return () => {
-      timerRef.current.forEach(clearTimeout)
-    }
-  }, [])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -51,21 +36,6 @@ export default function LoginForm({
     if (!formData.username.trim() || !formData.password) return
 
     setIsValidating(true)
-    setLoadingProgress(25)
-    setLoadingStepText('Menghubungkan ke server...')
-
-    // Animasi micro-steps halus selama proses validasi
-    timerRef.current.forEach(clearTimeout)
-    timerRef.current = [
-      setTimeout(() => {
-        setLoadingProgress(60)
-        setLoadingStepText('Memvalidasi kredensial...')
-      }, 400),
-      setTimeout(() => {
-        setLoadingProgress(85)
-        setLoadingStepText('Menyinkronkan sesi akun...')
-      }, 1000),
-    ]
 
     try {
       const response = await fetch('/api/login', {
@@ -89,13 +59,7 @@ export default function LoginForm({
         throw new Error(validationMessage || payload.message || 'Username atau kata sandi tidak cocok.')
       }
 
-      setLoadingProgress(100)
-      setLoadingStepText('Login berhasil!')
-
-      // Berikan jeda halus sebelum transisi
-      setTimeout(() => {
-        onLoginSuccess?.({ ...payload.data, token: payload.token })
-      }, 350)
+      onLoginSuccess?.({ ...payload.data, token: payload.token })
     } catch (error) {
       if (error.message === 'Failed to fetch') {
         setLoginError('Tidak dapat terhubung ke server. Pastikan backend Laravel berjalan.')
@@ -107,62 +71,61 @@ export default function LoginForm({
   }
 
   return (
-    <div className="relative flex min-h-screen w-full flex-col justify-between items-center bg-slate-950 font-sans text-white antialiased overflow-hidden selection:bg-teal-300 selection:text-slate-950">
-      {/* Background Gambar Gudang Fullscreen (Desain Asli) */}
+    <div className="relative flex min-h-screen w-full flex-col justify-between items-center bg-[#061320] font-sans text-slate-100 antialiased overflow-hidden selection:bg-sky-500 selection:text-white">
+      {/* Background Gambar Gudang */}
       <img
         src={bgWarehouse}
         alt="Gudang PT Solo Murni KIKY"
         className="absolute inset-0 h-full w-full object-cover object-center"
       />
 
-      {/* Dark Vignette & Gradient Overlay (Desain Asli) */}
-      <div className="absolute inset-0 bg-[#071c30]/75 bg-gradient-to-t from-[#041220]/95 via-[#071c30]/70 to-[#071c30]/65 backdrop-blur-[2px]" />
+      {/* Overlay Gelap */}
+      <div className="absolute inset-0 bg-[#061320]/80" />
 
-      {/* Spacing Atas */}
       <div className="h-4" />
 
-      {/* Center Container: Card Login Asli */}
-      <div className="relative z-10 flex w-full max-w-[440px] flex-col items-center px-4 py-6">
-        <div className="w-full rounded-3xl border border-white/25 bg-white/10 p-7 text-white shadow-2xl shadow-black/25 backdrop-blur-2xl sm:p-9">
-          {/* Header Logo KIKY */}
+      {/* Box Login */}
+      <div className="relative z-10 flex w-full max-w-[410px] flex-col items-center px-4 py-6">
+        <div className="w-full rounded-lg border border-slate-700 bg-[#0d1f33] p-7 sm:p-8 shadow-xl">
+          {/* Logo KIKY Diperbesar */}
           <div className="mb-5 flex justify-center">
             <img
               src={logoKiky}
               alt="KIKY Stationery"
-              className="h-10 w-auto object-contain drop-shadow-[0_3px_10px_rgba(0,0,0,0.35)] sm:h-12"
+              className="h-16 w-auto object-contain sm:h-20"
             />
           </div>
 
           {/* Heading */}
-          <div className="mb-6 text-center">
-            <h2 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+          <div className="mb-6 border-b border-slate-700/70 pb-4 text-center">
+            <h2 className="text-xl font-bold tracking-tight text-white">
               Masuk Akun
             </h2>
-            <p className="mt-2 text-xs text-slate-200 sm:text-sm">
+            <p className="mt-1 text-xs text-slate-400">
               Aplikasi Operasional Gudang &amp; Penjualan KIKY
             </p>
           </div>
 
-          {/* Notifikasi Sukses Pendaftaran jika diarahkan dari Register */}
+          {/* Notifikasi Sukses Pendaftaran */}
           {successMessage && (
-            <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-50/95 p-3.5 text-xs text-emerald-800 shadow-xs">
-              <CheckCircle className="h-4 w-4 shrink-0 text-emerald-600" />
-              <p className="font-medium leading-snug">{successMessage}</p>
+            <div className="mb-4 flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-950/50 p-3 text-xs text-emerald-300">
+              <CheckCircle className="h-4 w-4 shrink-0 text-emerald-400" />
+              <p className="leading-snug">{successMessage}</p>
             </div>
           )}
 
           {/* Notifikasi Sukses Reset Kata Sandi */}
           {resetSuccessMessage && (
-            <div className="mb-5 flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-50/95 p-3.5 text-xs text-emerald-800 shadow-xs">
-              <CheckCircle className="h-4 w-4 shrink-0 text-emerald-600" />
-              <p className="font-medium leading-snug">{resetSuccessMessage}</p>
+            <div className="mb-4 flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-950/50 p-3 text-xs text-emerald-300">
+              <CheckCircle className="h-4 w-4 shrink-0 text-emerald-400" />
+              <p className="leading-snug">{resetSuccessMessage}</p>
             </div>
           )}
 
           {/* Notifikasi Error */}
           {loginError && (
-            <div role="alert" className="mb-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50/95 px-3.5 py-3 text-xs sm:text-sm text-red-700">
-              <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
+            <div role="alert" className="mb-4 flex items-center gap-2 rounded-md border border-rose-500/30 bg-rose-950/50 px-3 py-2.5 text-xs text-rose-300">
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
               <span>{loginError}</span>
             </div>
           )}
@@ -171,38 +134,32 @@ export default function LoginForm({
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Field Username */}
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-white">
-                Username <span className="text-red-400">*</span>
+              <label htmlFor="login-username" className="mb-1.5 block text-xs font-medium text-slate-200">
+                Username
               </label>
-              <div className="relative">
-                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-white/60">
-                  <User className="h-4 w-4" />
-                </div>
-                <input
-                  type="text"
-                  required
-                  placeholder="Masukkan username"
-                  value={formData.username}
-                  onChange={(e) => {
-                    setFormData({ ...formData, username: e.target.value })
-                    setLoginError('')
-                  }}
-                  disabled={isValidating}
-                  className="w-full rounded-xl border border-white/20 bg-white/10 backdrop-blur-sm py-3 pr-4 pl-10 text-sm text-white placeholder:text-white/50 focus:border-teal-200 focus:outline-none focus:ring-2 focus:ring-teal-200/20 transition-colors disabled:bg-white/5 disabled:cursor-not-allowed"
-                />
-              </div>
+              <input
+                id="login-username"
+                type="text"
+                required
+                placeholder="Masukkan username"
+                value={formData.username}
+                onChange={(e) => {
+                  setFormData({ ...formData, username: e.target.value })
+                  setLoginError('')
+                }}
+                disabled={isValidating}
+                className="w-full rounded-md border border-slate-600/80 bg-[#081524] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+              />
             </div>
 
             {/* Field Kata Sandi */}
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-white">
-                Kata Sandi <span className="text-red-400">*</span>
+              <label htmlFor="login-password" className="mb-1.5 block text-xs font-medium text-slate-200">
+                Kata Sandi
               </label>
               <div className="relative">
-                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-white/60">
-                  <Lock className="h-4 w-4" />
-                </div>
                 <input
+                  id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   required
                   placeholder="Minimal 8 karakter"
@@ -212,12 +169,13 @@ export default function LoginForm({
                     setLoginError('')
                   }}
                   disabled={isValidating}
-                  className="w-full rounded-xl border border-white/20 bg-white/10 backdrop-blur-sm py-3 pr-10 pl-10 text-sm text-white placeholder:text-white/50 focus:border-teal-200 focus:outline-none focus:ring-2 focus:ring-teal-200/20 transition-colors disabled:bg-white/5 disabled:cursor-not-allowed"
+                  className="w-full rounded-md border border-slate-600/80 bg-[#081524] py-2.5 pr-10 pl-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute inset-y-0 right-0 flex items-center pr-3.5 text-white/60 hover:text-slate-200 transition-colors cursor-pointer"
+                  aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                  className="absolute inset-y-0 right-0 flex items-center pr-3 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
                 >
                   {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
@@ -225,14 +183,14 @@ export default function LoginForm({
             </div>
 
             {/* Ingat Saya & Lupa Kata Sandi */}
-            <div className="flex items-center justify-between pt-1 text-xs">
-              <label className="flex items-center gap-2 cursor-pointer select-none text-slate-200">
+            <div className="flex items-center justify-between pt-0.5 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer select-none text-slate-300">
                 <input
                   type="checkbox"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
                   disabled={isValidating}
-                  className="h-4 w-4 rounded border-slate-300 text-teal-300 focus:ring-teal-300 cursor-pointer"
+                  className="h-3.5 w-3.5 rounded border-slate-600 bg-[#081524] text-sky-500 focus:ring-sky-500 cursor-pointer"
                 />
                 <span>Ingat Saya</span>
               </label>
@@ -244,43 +202,36 @@ export default function LoginForm({
                   setLoginError('')
                 }}
                 disabled={isValidating}
-                className="font-semibold text-teal-200 hover:text-teal-100 hover:underline transition-colors cursor-pointer disabled:opacity-50"
+                className="font-medium text-sky-400 hover:text-sky-300 hover:underline transition-colors cursor-pointer disabled:opacity-50"
               >
                 Lupa Kata Sandi?
               </button>
             </div>
 
-            {/* Tombol Submit Masuk ke Sistem dengan Inline Wave Dots */}
+            {/* Tombol Login */}
             <button
               type="submit"
               disabled={isValidating}
-              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-[#16324f] py-3.5 text-sm font-medium text-white transition-all hover:bg-[#1c4264] active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-white/30 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+              className="mt-2 flex w-full items-center justify-center gap-2 rounded-md bg-[#1b3a5c] py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#234870] focus:outline-none focus:ring-2 focus:ring-sky-500/40 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
               {isValidating ? (
-                <div className="flex items-center justify-center gap-2">
-                  <span className="flex items-center gap-1">
-                    <span className="h-1.5 w-1.5 rounded-full bg-white animate-bounce [animation-delay:-0.3s]" />
-                    <span className="h-1.5 w-1.5 rounded-full bg-white animate-bounce [animation-delay:-0.15s]" />
-                    <span className="h-1.5 w-1.5 rounded-full bg-white animate-bounce" />
-                  </span>
-                  <span>Memverifikasi...</span>
-                </div>
-              ) : (
                 <>
-                  <span>Login</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Memverifikasi...</span>
                 </>
+              ) : (
+                <span>Login</span>
               )}
             </button>
 
             {/* Link Register */}
-            <div className="pt-3 text-center text-xs text-slate-200">
+            <div className="pt-2 text-center text-xs text-slate-400">
               Belum punya akun?{' '}
               <button
                 type="button"
                 onClick={onNavigateToRegister}
                 disabled={isValidating}
-                className="font-bold text-white hover:underline cursor-pointer disabled:opacity-50"
+                className="font-semibold text-white hover:underline cursor-pointer disabled:opacity-50"
               >
                 Register
               </button>
@@ -289,52 +240,12 @@ export default function LoginForm({
         </div>
       </div>
 
-      {/* Top Slim Glowing Progress Bar */}
-      {isValidating && (
-        <div className="fixed top-0 left-0 right-0 z-[100] h-1 bg-transparent overflow-hidden">
-          <div className="h-full w-full bg-gradient-to-r from-teal-300 via-sky-400 to-indigo-500 animate-pulse" />
-        </div>
-      )}
-
-      {/* Modal Loading Minimalist Wave Dots (Tanpa Logo KIKY di Tengah) */}
-      {isValidating && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-[3px] p-4 animate-fadeIn">
-          <div className="relative flex w-full max-w-[260px] flex-col items-center justify-center rounded-2xl bg-[#0b1b2d]/95 px-6 py-7 text-white shadow-2xl border border-white/15 overflow-hidden">
-            {/* Top Glowing Accent Line */}
-            <div className="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-teal-300 via-sky-400 to-teal-200" />
-
-            {/* 3 Rhythmic Wave Dots (Clean, Elegan & Minimalist) */}
-            <div className="my-3 flex items-center justify-center gap-2.5">
-              <span className="h-3 w-3 rounded-full bg-gradient-to-tr from-sky-500 to-sky-300 animate-bounce [animation-delay:-0.3s] shadow-sm shadow-sky-400/50" />
-              <span className="h-3 w-3 rounded-full bg-gradient-to-tr from-teal-400 to-teal-200 animate-bounce [animation-delay:-0.15s] shadow-sm shadow-teal-400/50" />
-              <span className="h-3 w-3 rounded-full bg-gradient-to-tr from-sky-400 to-indigo-300 animate-bounce shadow-sm shadow-sky-400/50" />
-            </div>
-
-            {/* Text Status Dinamis */}
-            <h3 className="mt-2 text-xs font-semibold tracking-wide text-white">
-              Memverifikasi Akun
-            </h3>
-            <p className="mt-0.5 text-[11px] text-slate-300 text-center min-h-[16px]">
-              {loadingStepText}
-            </p>
-
-            {/* Smooth Progress Line */}
-            <div className="mt-4 w-full h-1 bg-white/10 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-sky-400 to-teal-300 rounded-full transition-all duration-300 ease-out"
-                style={{ width: `${loadingProgress}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Footer Hak Cipta di Bawah (Desain Asli) */}
-      <footer className="relative z-10 w-full pb-4 text-center text-[11px] text-slate-300/80">
-        &copy; {new Date().getFullYear()} <span className="font-semibold text-white">PT SOLO MURNI CAB. BANDUNG</span>. Hak Cipta Dilindungi.
+      {/* Footer Hak Cipta */}
+      <footer className="relative z-10 w-full pb-4 text-center text-[11px] text-slate-400">
+        &copy; {new Date().getFullYear()} <span className="font-medium text-slate-200">PT SOLO MURNI CAB. BANDUNG</span>. Hak Cipta Dilindungi.
       </footer>
 
-      {/* Modal Dialog Interaktif Lupa Kata Sandi */}
+      {/* Modal Dialog Lupa Kata Sandi */}
       <LupaSandiModal
         isOpen={showForgotPassword}
         onClose={() => setShowForgotPassword(false)}
