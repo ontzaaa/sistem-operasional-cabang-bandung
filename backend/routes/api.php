@@ -59,9 +59,12 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/import/sales-orders', [ImportController::class, 'importSalesOrder']);
         Route::post('/import/barang',       [ImportController::class, 'importBarang']);
 
-        // Master Data (untuk dropdown form)
-        Route::get('/master/customers', [MasterDataController::class, 'customers']);
-        Route::get('/master/barang',    [MasterDataController::class, 'barang']);
+        // Master Data (untuk form SO & pengelolaan pelanggan/kemasan barang)
+        Route::get('/master/customers',       [MasterDataController::class, 'customers']);
+        Route::post('/master/customers',      [MasterDataController::class, 'storeCustomer']);
+        Route::put('/master/customers/{id}',  [MasterDataController::class, 'updateCustomer']);
+        Route::get('/master/barang',          [MasterDataController::class, 'barang']);
+        Route::put('/master/barang/{id}',     [MasterDataController::class, 'updateBarang']);
     });
 
     // --------------------------------------------------------

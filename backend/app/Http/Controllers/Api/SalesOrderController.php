@@ -300,7 +300,7 @@ class SalesOrderController extends Controller
             //    dilakukan secara manual di simpanDetails()
             'details.*.pack'      => ['required', 'integer', 'min:0'],
             // 2. Harga opsional input manual; jika tidak diisi ambil dari master
-            'details.*.harga'     => ['nullable', 'numeric', 'min:0'],
+            'details.*.harga'     => ['nullable', 'numeric', 'gt:0'],
         ];
     }
 
@@ -321,15 +321,20 @@ class SalesOrderController extends Controller
 
     // =========================================================================
     // PRIVATE — Pastikan SO masih bisa diedit / dibatalkan
-    // 4. Blokir jika status bukan Submitted, atau gudang sudah melewati Menunggu_Picking
+    // 4. Blokir jika status bukan Submitted, atau sudah diproses Gudang
+    //    (SO hasil import belum punya record pengirimanGudang -> masih boleh diedit)
     // =========================================================================
     private function pastikanBisaDiedit(SalesOrder $salesOrder): void
     {
         $statusGudang = $salesOrder->pengirimanGudang?->status_pengiriman;
 
+        $belumDiprosesGudang =
+            $salesOrder->pengirimanGudang === null ||
+            $statusGudang === 'Menunggu_Picking';
+
         $bisaDiedit =
             $salesOrder->status === 'Submitted' &&
-            $statusGudang === 'Menunggu_Picking';
+            $belumDiprosesGudang;
 
         if (!$bisaDiedit) {
             throw ValidationException::withMessages([
