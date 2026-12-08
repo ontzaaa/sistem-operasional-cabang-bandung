@@ -40,15 +40,81 @@ export default function App() {
     }
   }, [])
 
-  const [currentPage, setCurrentPage] = useState('landing')
+  const [user, setUser] = useState(() => {
+    try {
+      const savedUser = window.localStorage.getItem('kiky_user_session')
+      return savedUser ? JSON.parse(savedUser) : null
+    } catch {
+      return null
+    }
+  })
+
+  const [currentPage, setCurrentPage] = useState(() => {
+    try {
+      const tabWasOpened = window.sessionStorage.getItem('kiky_tab_initialized') === 'true'
+      if (!tabWasOpened) return 'landing'
+
+      const tabPage = window.sessionStorage.getItem('kiky_tab_page')
+      const savedUser = window.localStorage.getItem('kiky_user_session')
+      if ((tabPage === 'dashboard' || tabPage === 'pengaturan') && !savedUser) {
+        return 'login'
+      }
+      return tabPage || 'landing'
+    } catch {
+      return 'landing'
+    }
+  })
   const [successInfo, setSuccessInfo] = useState('')
   const [registeredUsername, setRegisteredUsername] = useState('')
-  const [user, setUser] = useState(null)
+
+  useLayoutEffect(() => {
+    try {
+      window.sessionStorage.setItem('kiky_tab_initialized', 'true')
+      window.sessionStorage.setItem('kiky_tab_page', currentPage)
+      window.localStorage.setItem('kiky_current_page', currentPage)
+    } catch {}
+  }, [currentPage])
 
   const handleNavigateToLogin = (payload) => {
     if (payload?.username) setRegisteredUsername(payload.username)
     if (payload?.message) setSuccessInfo(payload.message)
     setCurrentPage('login')
+  }
+
+  const handleLogout = async () => {
+    const token = user?.token
+    try {
+      if (token) {
+        const response = await fetch('/api/logout', {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            Authorization: 'Bearer ' + token,
+          },
+        })
+        const payload = await response.json().catch(() => ({}))
+        if (!response.ok || !payload.status) {
+          console.error(payload.message || 'Token tidak berhasil dicabut dari server.')
+        }
+      }
+    } catch (error) {
+      console.error('Logout server gagal; sesi browser tetap akan dibersihkan.', error)
+    } finally {
+      try {
+        window.localStorage.removeItem('kiky_user_session')
+        window.localStorage.removeItem('kiky_active_menu')
+        window.localStorage.setItem('kiky_current_page', 'login')
+      } catch {}
+      setUser(null)
+      setCurrentPage('login')
+    }
+  }
+
+  const handleUserUpdate = (updatedUser) => {
+    setUser(updatedUser)
+    try {
+      window.localStorage.setItem('kiky_user_session', JSON.stringify(updatedUser))
+    } catch {}
   }
 
   const handleLoginSuccess = (userData) => {
@@ -66,7 +132,7 @@ export default function App() {
       : 'Belum diisi'
     const division = divisionNames[userData?.divisi] || userData?.divisi || 'Belum diisi'
 
-    setUser({
+    const nextUser = {
       id: userData?.id,
       name: userData?.nama_lengkap || userData?.username || 'Belum diisi',
       role: userData?.jabatan || 'Belum diisi',
@@ -80,7 +146,14 @@ export default function App() {
       manager: userData?.atasan_langsung || 'Belum diisi',
       joinDate: joinedDate,
       token: userData?.token,
-    })
+    }
+
+    try {
+      window.localStorage.setItem('kiky_user_session', JSON.stringify(nextUser))
+      window.localStorage.setItem('kiky_current_page', 'dashboard')
+    } catch {}
+
+    setUser(nextUser)
     setSuccessInfo('')
     setCurrentPage('dashboard')
   }
@@ -106,11 +179,11 @@ export default function App() {
       )}
 
       {currentPage === 'dashboard' && (
-        <Dashboard user={user} initialMenu="dashboard" onLogout={() => setCurrentPage('login')} />
+        <Dashboard user={user} initialMenu="dashboard" onLogout={handleLogout} onUserUpdate={handleUserUpdate} />
       )}
 
       {currentPage === 'pengaturan' && (
-        <Dashboard user={user} initialMenu="pengaturan" onLogout={() => setCurrentPage('login')} />
+        <Dashboard user={user} initialMenu="pengaturan" onLogout={handleLogout} onUserUpdate={handleUserUpdate} />
       )}
     </div>
   )
