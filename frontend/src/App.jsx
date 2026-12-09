@@ -81,35 +81,37 @@ export default function App() {
     setCurrentPage('login')
   }
 
-  const handleLogout = async () => {
+  const handleLogout = () => {
     const token = user?.token
+
     try {
-      if (token) {
-        const response = await fetch('/api/logout', {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            Authorization: 'Bearer ' + token,
-          },
-        })
+      window.localStorage.removeItem('kiky_user_session')
+      window.localStorage.removeItem('kiky_active_menu')
+      window.localStorage.setItem('kiky_current_page', 'login')
+    } catch {}
+    setUser(null)
+    setCurrentPage('login')
+
+    if (!token) return
+
+    fetch('/api/logout', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        Authorization: 'Bearer ' + token,
+      },
+      keepalive: true,
+    })
+      .then(async (response) => {
         const payload = await response.json().catch(() => ({}))
         if (!response.ok || !payload.status) {
           console.error(payload.message || 'Token tidak berhasil dicabut dari server.')
         }
-      }
-    } catch (error) {
-      console.error('Logout server gagal; sesi browser tetap akan dibersihkan.', error)
-    } finally {
-      try {
-        window.localStorage.removeItem('kiky_user_session')
-        window.localStorage.removeItem('kiky_active_menu')
-        window.localStorage.setItem('kiky_current_page', 'login')
-      } catch {}
-      setUser(null)
-      setCurrentPage('login')
-    }
+      })
+      .catch((error) => {
+        console.error('Logout server gagal; sesi browser tetap sudah dibersihkan.', error)
+      })
   }
-
   const handleUserUpdate = (updatedUser) => {
     setUser(updatedUser)
     try {
