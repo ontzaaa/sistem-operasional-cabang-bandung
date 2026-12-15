@@ -71,6 +71,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // GUDANG & ADMIN
     // --------------------------------------------------------
     Route::middleware('divisi:gudang,admin')->prefix('gudang')->group(function () {
+        Route::post('/import-barang',             [ImportController::class, 'importBarang']);
         Route::get('/so-masuk',                   [GudangController::class, 'soMasuk']);
         Route::post('/terima-so/{salesOrderId}',  [GudangController::class, 'terimaSo']);
         Route::get('/pengiriman',                 [GudangController::class, 'index']);

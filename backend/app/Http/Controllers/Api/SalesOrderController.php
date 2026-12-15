@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Barang;
 use App\Models\SalesOrder;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -190,7 +191,10 @@ class SalesOrderController extends Controller
             $salesOrder = SalesOrder::whereKey($id)->lockForUpdate()->first();
 
             if (!$salesOrder) {
-                abort(404, 'Sales Order tidak ditemukan.');
+                throw new HttpResponseException(response()->json([
+                    'status'  => false,
+                    'message' => 'Sales Order tidak ditemukan.',
+                ], 404));
             }
 
             $salesOrder->load(['detailSalesOrder', 'pengirimanGudang']);
@@ -251,7 +255,10 @@ class SalesOrderController extends Controller
             $salesOrder = SalesOrder::whereKey($id)->lockForUpdate()->first();
 
             if (!$salesOrder) {
-                abort(404, 'Sales Order tidak ditemukan.');
+                throw new HttpResponseException(response()->json([
+                    'status'  => false,
+                    'message' => 'Sales Order tidak ditemukan.',
+                ], 404));
             }
 
             $salesOrder->load('pengirimanGudang');
@@ -266,6 +273,12 @@ class SalesOrderController extends Controller
             }
 
             $salesOrder->update(['status' => 'Cancelled']);
+
+            if ($salesOrder->pengirimanGudang && empty($salesOrder->pengirimanGudang->keterangan)) {
+                $salesOrder->pengirimanGudang->update([
+                    'keterangan' => 'Dibatalkan oleh Penjualan',
+                ]);
+            }
 
             return $salesOrder->fresh()->load([
                 'customer',
@@ -368,37 +381,32 @@ class SalesOrderController extends Controller
                 ]);
             }
 
-            // 1. Validasi konfigurasi kemasan tersedia
-            if (
-                !$barang->pack_per_carton ||
-                !$barang->isi_per_pack   ||
-                $barang->pack_per_carton < 1 ||
-                $barang->isi_per_pack    < 1
-            ) {
-                throw ValidationException::withMessages([
-                    "details.$index.barang_id" =>
-                        "Konfigurasi kemasan barang [{$barang->kode_barang}] belum tersedia " .
-                        '(Pack per Carton dan Isi PCS per Pack harus diisi).',
-                ]);
-            }
+            // 1. Konfigurasi kemasan: gunakan pack_per_carton & isi_per_pack jika tersedia,
+            //    atau fallback ke 1 pack/carton × isi_per_box (@BOX) untuk barang hasil import
+            $packPerCarton = ($barang->pack_per_carton && $barang->pack_per_carton >= 1)
+                ? (int) $barang->pack_per_carton
+                : 1;
+            $isiPerPack = ($barang->isi_per_pack && $barang->isi_per_pack >= 1)
+                ? (int) $barang->isi_per_pack
+                : max(1, (int) ($barang->isi_per_box ?? 1));
 
             $carton = (int) $detail['carton'];
             $pack   = (int) $detail['pack'];
 
             // 1. Validasi pack = carton × pack_per_carton
-            $packSeharusnya = $carton * $barang->pack_per_carton;
+            $packSeharusnya = $carton * $packPerCarton;
 
             if ($pack !== $packSeharusnya) {
                 throw ValidationException::withMessages([
                     "details.$index.pack" =>
                         "Barang [{$barang->kode_barang}]: Jumlah Pack harus " .
-                        "{$packSeharusnya} (= {$carton} Carton × {$barang->pack_per_carton} Pack/Carton), " .
+                        "{$packSeharusnya} (= {$carton} Carton × {$packPerCarton} Pack/Carton), " .
                         "bukan {$pack}.",
                 ]);
             }
 
             // Quantity dalam PCS dihitung otomatis
-            $quantity = $pack * $barang->isi_per_pack;
+            $quantity = $pack * $isiPerPack;
 
             // 2. Prioritas harga: input manual → harga lama (update) → harga master
             $harga = $detail['harga'] ?? $hargaLama[$barang->id] ?? $barang->harga;
@@ -423,8 +431,8 @@ class SalesOrderController extends Controller
                 'harga'                    => $harga,
                 'subtotal'                 => $subtotalDetail,
                 // Snapshot konfigurasi kemasan saat transaksi dibuat
-                'pack_per_carton_snapshot' => $barang->pack_per_carton,
-                'isi_per_pack_snapshot'    => $barang->isi_per_pack,
+                'pack_per_carton_snapshot' => $packPerCarton,
+                'isi_per_pack_snapshot'    => $isiPerPack,
             ]);
 
             $totalSO += $subtotalDetail;

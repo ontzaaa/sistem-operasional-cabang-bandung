@@ -20,8 +20,8 @@ class AuthController extends Controller
             'nama_lengkap' => 'required|string|max:255',
             'username'     => 'required|string|max:255|unique:users',
             'email'        => 'required|string|email|max:255|unique:users',
-            'password'     => 'required|string|min:6',
-            'divisi'       => 'required|in:penjualan,gudang,admin',
+            'password'     => 'required|string|min:8',
+            'divisi'       => 'required|in:penjualan,gudang',
         ]);
 
         if ($validator->fails()) {

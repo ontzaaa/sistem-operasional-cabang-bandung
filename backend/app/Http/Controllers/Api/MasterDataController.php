@@ -16,9 +16,15 @@ class MasterDataController extends Controller
     // =========================================================================
     public function customers(Request $request)
     {
-        $search = $request->query('search');
+        $validated = $request->validate([
+            'search'   => ['nullable', 'string', 'max:100'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:500'],
+            'limit'    => ['nullable', 'integer', 'min:1', 'max:5000'],
+        ]);
 
-        $customers = Customer::query()
+        $search = $validated['search'] ?? null;
+
+        $query = Customer::query()
             ->when($search, function ($query, $search) {
                 $query->where(function ($q) use ($search) {
                     $q->where('kode_pelanggan', 'ILIKE', "%{$search}%")
@@ -35,9 +41,16 @@ class MasterDataController extends Controller
                 'no_telepon',
                 'email'
             )
-            ->orderBy('nama_pelanggan')
-            ->limit(100)
-            ->get();
+            ->orderBy('nama_pelanggan');
+
+        if (!empty($validated['per_page'])) {
+            $customers = $query->paginate((int) $validated['per_page']);
+        } else {
+            if (!empty($validated['limit'])) {
+                $query->limit((int) $validated['limit']);
+            }
+            $customers = $query->get();
+        }
 
         return response()->json([
             'status' => true,
@@ -135,18 +148,30 @@ class MasterDataController extends Controller
     // =========================================================================
     public function barang(Request $request)
     {
-        $search = $request->query('search');
+        $validated = $request->validate([
+            'search'          => ['nullable', 'string', 'max:100'],
+            'gudang'          => ['nullable', 'string', 'max:50'],
+            'hanya_siap_jual' => ['nullable'],
+            'per_page'        => ['nullable', 'integer', 'min:1', 'max:500'],
+            'limit'           => ['nullable', 'integer', 'min:1', 'max:5000'],
+        ]);
+
+        $search = $validated['search'] ?? null;
+        $gudang = $validated['gudang'] ?? null;
         $hanyaSiapJual = filter_var(
             $request->query('hanya_siap_jual', false),
             FILTER_VALIDATE_BOOLEAN
         );
 
-        $barang = Barang::query()
+        $query = Barang::query()
             ->when($search, function ($query, $search) {
                 $query->where(function ($q) use ($search) {
                     $q->where('kode_barang', 'ILIKE', "%{$search}%")
                         ->orWhere('nama_barang', 'ILIKE', "%{$search}%");
                 });
+            })
+            ->when($gudang, function ($query, $gudang) {
+                $query->where('gudang', $gudang);
             })
             ->when($hanyaSiapJual, function ($query) {
                 $query->where('pack_per_carton', '>=', 1)
@@ -158,6 +183,7 @@ class MasterDataController extends Controller
                 'nama_barang',
                 'gudang',
                 'lokasi_rak',
+                'isi_per_box',
                 'pack_per_carton',
                 'isi_per_pack',
                 'quantity',
@@ -166,9 +192,16 @@ class MasterDataController extends Controller
                 'pcs',
                 'harga'
             )
-            ->orderBy('nama_barang')
-            ->limit(100)
-            ->get();
+            ->orderBy('nama_barang');
+
+        if (!empty($validated['per_page'])) {
+            $barang = $query->paginate((int) $validated['per_page']);
+        } else {
+            if (!empty($validated['limit'])) {
+                $query->limit((int) $validated['limit']);
+            }
+            $barang = $query->get();
+        }
 
         return response()->json([
             'status' => true,

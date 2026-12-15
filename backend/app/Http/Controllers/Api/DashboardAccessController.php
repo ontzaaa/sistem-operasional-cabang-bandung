@@ -48,6 +48,7 @@ class DashboardAccessController extends Controller
 
         if (!$user) {
             return response()->json([
+                'status'  => false,
                 'message' => 'Pengguna tidak ditemukan.',
             ], 404);
         }
@@ -55,6 +56,7 @@ class DashboardAccessController extends Controller
         // Admin otomatis memiliki akses Dashboard.
         if (strtolower($user->divisi) === 'admin') {
             return response()->json([
+                'status'  => false,
                 'message' => 'Admin sudah memiliki akses Dashboard secara otomatis.',
             ], 422);
         }
@@ -63,11 +65,12 @@ class DashboardAccessController extends Controller
         $user->save();
 
         return response()->json([
+            'status'  => true,
             'message' => 'Izin akses Dashboard berhasil diperbarui.',
-            'data' => [
-                'id' => $user->id,
-                'name' => $user->name,
-                'divisi' => $user->divisi,
+            'data'    => [
+                'id'                   => $user->id,
+                'nama_lengkap'         => $user->nama_lengkap,
+                'divisi'               => $user->divisi,
                 'can_access_dashboard' => $user->can_access_dashboard,
             ],
         ]);

@@ -3,6 +3,7 @@
 namespace App\Imports;
 
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
@@ -168,8 +169,8 @@ class SalesOrderImport implements Import, WithMultipleSheets
 
         $barangs = DB::table('barang')
             ->whereIn('kode_barang', array_unique($kodeBarang))
-            ->pluck('id', 'kode_barang')
-            ->all();
+            ->get(['id', 'kode_barang', 'isi_per_box', 'pack_per_carton', 'isi_per_pack'])
+            ->keyBy('kode_barang');
 
         foreach ($headers as $nomor => $header) {
             if (!isset($customers[$header['kode_pelanggan']])) {
@@ -225,7 +226,7 @@ class SalesOrderImport implements Import, WithMultipleSheets
             $totalPerSO
         ) {
             $orderIds = [];
-            $createdBy = auth()->id();
+            $createdBy = Auth::id();
 
             foreach ($headers as $nomor => $header) {
                 $total = $totalPerSO[$nomor];
@@ -236,7 +237,7 @@ class SalesOrderImport implements Import, WithMultipleSheets
                         'tanggal_so' => $header['tanggal_so'],
                         'customer_id' =>
                             $customers[$header['kode_pelanggan']],
-                        'user_id' => auth()->id(),
+                        'user_id' => $createdBy,
                         'metode_pembayaran' =>
                             $header['metode_pembayaran'],
                         'status' => 'Submitted',
@@ -251,20 +252,38 @@ class SalesOrderImport implements Import, WithMultipleSheets
             $insertDetails = [];
 
             foreach ($details as $detail) {
+                $barang = $barangs->get($detail['kode_barang']);
                 $harga = (float) $detail['harga'];
                 $quantity = (float) $detail['quantity'];
+                $satuan = strtolower($detail['satuan']);
+
+                $packPerCarton = ($barang->pack_per_carton && $barang->pack_per_carton >= 1)
+                    ? (int) $barang->pack_per_carton
+                    : 1;
+                $isiPerPack = ($barang->isi_per_pack && $barang->isi_per_pack >= 1)
+                    ? (int) $barang->isi_per_pack
+                    : max(1, (int) ($barang->isi_per_box ?? 1));
+
+                $qtyInt = (int) round($quantity);
+                [$carton, $pack] = match ($satuan) {
+                    'carton' => [$qtyInt, $qtyInt * $packPerCarton],
+                    'pack'   => [intdiv($qtyInt, $packPerCarton), $qtyInt],
+                    default  => [intdiv(intdiv($qtyInt, $isiPerPack), $packPerCarton), intdiv($qtyInt, $isiPerPack)],
+                };
 
                 $insertDetails[] = [
-                    'sales_order_id' =>
-                        $orderIds[$detail['nomor_so']],
-                    'barang_id' =>
-                        $barangs[$detail['kode_barang']],
-                    'quantity' => $quantity,
-                    'satuan' => strtolower($detail['satuan']),
-                    'harga' => $harga,
-                    'subtotal' => $quantity * $harga,
-                    'created_at' => now(),
-                    'updated_at' => now(),
+                    'sales_order_id'           => $orderIds[$detail['nomor_so']],
+                    'barang_id'                => $barang->id,
+                    'quantity'                 => $quantity,
+                    'satuan'                   => $satuan,
+                    'carton'                   => $carton,
+                    'pack'                     => $pack,
+                    'harga'                    => $harga,
+                    'subtotal'                 => $quantity * $harga,
+                    'pack_per_carton_snapshot' => $packPerCarton,
+                    'isi_per_pack_snapshot'    => $isiPerPack,
+                    'created_at'               => now(),
+                    'updated_at'               => now(),
                 ];
             }
 
@@ -279,7 +298,7 @@ class SalesOrderImport implements Import, WithMultipleSheets
         }, 3);
     }
 
-    private function parseDate($value): ?string
+    private function parseDate(mixed $value): ?string
     {
         if (empty($value)) {
             return null;
@@ -291,7 +310,11 @@ class SalesOrderImport implements Import, WithMultipleSheets
             )->format('Y-m-d');
         }
 
-        return Carbon::parse($value)->format('Y-m-d');
+        try {
+            return Carbon::parse($value)->format('Y-m-d');
+        } catch (\Throwable) {
+            throw new RuntimeException("Format tanggal SO tidak valid: {$value}");
+        }
     }
 }
 
