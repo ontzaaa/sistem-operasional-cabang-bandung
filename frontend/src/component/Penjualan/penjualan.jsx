@@ -16,9 +16,12 @@ import {
   FileSpreadsheet,
   Upload,
   CheckCircle2,
+  Pencil,
   X
 } from 'lucide-react';
 import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
+import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
+import ReturnModal from '../common/ReturnModal';
 
 // Fungsi bantu format tanggal otomatis (ISO YYYY-MM-DD, Bulan, & Detail Tanggal)
 const getFormattedDateInfo = (dateInput = new Date()) => {
@@ -52,25 +55,89 @@ const getFormattedDateInfo = (dateInput = new Date()) => {
   return { isoDate, month, detailDate };
 };
 
+const mapBackendSalesOrder = (so, fallbackSalesperson = '-') => {
+  const dateInfo = getFormattedDateInfo(so?.tanggal_so || so?.created_at || new Date());
+  const details = Array.isArray(so?.detail_sales_order)
+    ? so.detail_sales_order
+    : Array.isArray(so?.detailSalesOrder)
+      ? so.detailSalesOrder
+      : [];
+  const firstDetail = details[0] || {};
+  const totalQty = details.reduce((sum, detail) => sum + (Number(detail.quantity) || 0), 0);
+  const totalCarton = details.reduce((sum, detail) => sum + (Number(detail.carton) || 0), 0);
+  const totalPack = details.reduce((sum, detail) => sum + (Number(detail.pack) || 0), 0);
+  const unitPrice = Number(firstDetail.harga ?? firstDetail.barang?.harga ?? 0);
+  const totalAmount = Number(so.grand_total ?? so.subtotal ?? totalQty * unitPrice);
+  const shipment = so?.pengiriman_gudang || so?.pengirimanGudang || {};
+  const paymentStatus = so?.status_pembayaran || 'Belum_Lunas';
+  const hasReturn = Array.isArray(so?.sales_order_returns) && so.sales_order_returns.length > 0;
+  const status = hasReturn
+    ? 'Retur'
+    : so.status === 'Cancelled'
+      ? 'Batal'
+      : so.status === 'Selesai' || shipment.status_pengiriman === 'Selesai'
+        ? 'Selesai'
+        : shipment.status_pengiriman === 'Diperjalanan'
+          ? `Terkirim (${paymentStatus === 'Lunas' ? 'Lunas' : 'Belum Lunas'})`
+          : 'Pending';
+
+  return {
+    backendId: so.id,
+    backendStatus: so.status,
+    backendShipmentId: shipment.id || null,
+    backendShipmentStatus: shipment.status_pengiriman || null,
+    paymentStatus,
+    backendCustomerId: String(so.customer_id || so.customer?.id || ''),
+    id: so.nomor_so || `SO-${so.id}`,
+    customerId: so.customer?.kode_pelanggan || (so.customer_id ? `CUST-${String(so.customer_id).padStart(3, '0')}` : '-'),
+    customer: so.customer?.nama_pelanggan || '-',
+    city: so.customer?.kota || 'Bandung',
+    invoice: so.nomor_so || `SO-${so.id}`,
+    rawDate: dateInfo.isoDate,
+    month: dateInfo.month,
+    detailDate: dateInfo.detailDate,
+    salesman: so.user?.nama_lengkap || fallbackSalesperson || '-',
+    details: details.map((detail) => ({
+      backendBarangId: String(detail.barang_id || detail.barang?.id || ''),
+      itemNo: detail.barang?.kode_barang || '-',
+      itemDesc: detail.barang?.nama_barang || '-',
+      quantity: Number(detail.quantity) || 0,
+      carton: Number(detail.carton) || 0,
+      pack: Number(detail.pack) || 0,
+      harga: Number(detail.harga ?? detail.barang?.harga ?? 0),
+    })),
+    itemNo: details.map((detail) => detail.barang?.kode_barang).filter(Boolean).join(', ') || '-',
+    itemDesc: details.length > 1
+      ? `${firstDetail.barang?.nama_barang || 'Barang'} (+${details.length - 1} item)`
+      : (firstDetail.barang?.nama_barang || '-'),
+    quantity: totalQty,
+    carton: totalCarton,
+    pack: totalPack,
+    salesAmount: totalAmount,
+    itemPrice: unitPrice,
+    status,
+  };
+};
+
 // Badge warna status penjualan
 function OrderStatusBadge({ status }) {
   const normalized = status || 'Pending';
 
   const badgeStyle =
-    normalized === 'Dikonfirmasi'
+    normalized === 'Selesai' || normalized === 'Terkirim (Lunas)'
       ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
       : normalized === 'Retur'
       ? 'bg-purple-50 text-purple-700 border-purple-200'
-      : normalized === 'Dibatalkan'
+      : normalized === 'Batal'
       ? 'bg-rose-50 text-rose-700 border-rose-200'
       : 'bg-amber-50 text-amber-700 border-amber-200';
 
   const dotStyle =
-    normalized === 'Dikonfirmasi'
+    normalized === 'Selesai' || normalized === 'Terkirim (Lunas)'
       ? 'bg-emerald-500'
       : normalized === 'Retur'
       ? 'bg-purple-500'
-      : normalized === 'Dibatalkan'
+      : normalized === 'Batal'
       ? 'bg-rose-500'
       : 'bg-amber-500';
 
@@ -392,7 +459,7 @@ const defaultOrders = [
     itemDesc: '',
     quantity: '',
     carton: '',
-    status: 'Dikonfirmasi',
+    status: 'Selesai',
   },
   {
     id: 'SO-2026-003',
@@ -437,36 +504,56 @@ const defaultOrders = [
     itemDesc: '',
     quantity: '',
     carton: '',
-    status: 'Dikonfirmasi',
+    status: 'Selesai',
   },
 ];
 
 const tabs = [
   { label: 'Semua penjualan', count: 48 },
   { label: 'Pending', count: 12 },
-  { label: 'Dikonfirmasi', count: 32 },
+  { label: 'Selesai', count: 0 },
   { label: 'Retur', count: 3 },
-  { label: 'Dibatalkan', count: 1 },
+  { label: 'Batal', count: 1 },
+  { label: 'Terkirim (Lunas)', count: 0 },
+  { label: 'Terkirim (Belum Lunas)', count: 0 },
 ];
+
+const salesDataCache = new Map();
+const frontendStatusOverrides = new Map();
 
 export default function PenjualanPage({
   user = { name: 'Andi Wijaya', role: 'Penjualan' },
   onBack,
+  initialSalesOrders = [],
 }) {
   const normalizedDivision = String(user?.department || user?.division || user?.divisi || user?.role || '').trim().toLowerCase();
   const isWarehouseViewer = normalizedDivision === 'gudang';
   const canEditSales = ['penjualan', 'admin'].includes(normalizedDivision);
   const authToken = user?.token || '';
+  const cacheKey = String(user?.id ?? user?.email ?? user?.username ?? 'authenticated');
+  const cacheStorageKey = `kiky_sales_api_cache_v1_${encodeURIComponent(cacheKey)}`;
+  const cachedData = useMemo(() => {
+    if (!authToken) return null;
+    return salesDataCache.get(cacheKey) || readPersistentCache(cacheStorageKey);
+  }, [authToken, cacheKey, cacheStorageKey]);
 
-  const [orders, setOrders] = useState(authToken ? [] : defaultOrders);
-  const [masterCustomers, setMasterCustomers] = useState([]);
-  const [masterBarang, setMasterBarang] = useState([]);
+  const [orders, setOrders] = useState(() => {
+    if (!authToken) return defaultOrders;
+    if (cachedData?.orders?.length) return cachedData.orders;
+    return initialSalesOrders.map((order) => mapBackendSalesOrder(order, user?.name));
+  });
+  const [salesOrdersLoading, setSalesOrdersLoading] = useState(() =>
+    Boolean(authToken && !cachedData?.orders?.length && !initialSalesOrders.length)
+  );
+  const [masterCustomers, setMasterCustomers] = useState(() => authToken ? cachedData?.customers || [] : []);
+  const [masterBarang, setMasterBarang] = useState(() => authToken ? cachedData?.barang || [] : []);
   const [activeTab, setActiveTab] = useState('Semua penjualan');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDateFilter, setSelectedDateFilter] = useState('');
   const [sortOrder, setSortOrder] = useState('terbaru');
   const [isImporting, setIsImporting] = useState(false);
   const [importNotification, setImportNotification] = useState(null);
+  const [returnOrder, setReturnOrder] = useState(null);
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -475,6 +562,18 @@ export default function PenjualanPage({
   // Modal Buat Sales Order Baru
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const [editingOrderId, setEditingOrderId] = useState(null);
+  const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
+  const [editingCustomerId, setEditingCustomerId] = useState(null);
+  const [isSavingCustomer, setIsSavingCustomer] = useState(false);
+  const [customerForm, setCustomerForm] = useState({
+    kode_pelanggan: '',
+    nama_pelanggan: '',
+    alamat: '',
+    kota: '',
+    no_telepon: '',
+    email: '',
+  });
   const [newOrderForm, setNewOrderForm] = useState(() => {
     const { isoDate, month, detailDate } = getFormattedDateInfo();
     return {
@@ -499,6 +598,30 @@ export default function PenjualanPage({
   });
 
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!authToken) return;
+    const data = { orders, customers: masterCustomers, barang: masterBarang };
+    salesDataCache.set(cacheKey, data);
+    try {
+      writePersistentCache(cacheStorageKey, data);
+    } catch (error) {
+      console.error('Gagal menyimpan cache Sales Order:', error);
+      setImportNotification({
+        type: 'error',
+        message: 'Data tampil, tetapi cache browser gagal disimpan.',
+      });
+    }
+  }, [authToken, cacheKey, cacheStorageKey, orders, masterCustomers, masterBarang]);
+
+  useEffect(() => {
+    if (!authToken || orders.length > 0 || !initialSalesOrders.length) return;
+    const mappedOrders = initialSalesOrders.map((order) => mapBackendSalesOrder(order, user?.name));
+    if (mappedOrders.length > 0) {
+      setOrders(mappedOrders);
+      setSalesOrdersLoading(false);
+    }
+  }, [authToken, initialSalesOrders, orders.length, user?.name]);
 
   // Label periode aktif berdasarkan tanggal kalender yang dipilih
   const activePeriodLabel = useMemo(() => {
@@ -626,54 +749,6 @@ export default function PenjualanPage({
     setCurrentPage(1);
   };
 
-  // Mapping data Sales Order dari backend Laravel ke format tabel Penjualan
-  const mapBackendSalesOrder = (so) => {
-    const dateInfo = getFormattedDateInfo(so?.tanggal_so || so?.created_at || new Date());
-    const details = Array.isArray(so?.detail_sales_order)
-      ? so.detail_sales_order
-      : Array.isArray(so?.detailSalesOrder)
-      ? so.detailSalesOrder
-      : [];
-    const firstDetail = details[0] || {};
-    const totalQty = details.reduce((sum, d) => sum + (Number(d.quantity) || 0), 0);
-    const totalCarton = details.reduce((sum, d) => sum + (Number(d.carton) || 0), 0);
-    const totalPack = details.reduce((sum, d) => sum + (Number(d.pack) || 0), 0);
-    const unitPrice = Number(firstDetail.harga ?? firstDetail.barang?.harga ?? 0);
-    const totalAmount = Number(so.grand_total ?? so.subtotal ?? totalQty * unitPrice);
-
-    const statusMap = {
-      Submitted: 'Pending',
-      Diproses: 'Dikonfirmasi',
-      Selesai: 'Dikonfirmasi',
-      Cancelled: 'Dibatalkan',
-    };
-
-    return {
-      backendId: so.id,
-      backendStatus: so.status,
-      id: so.nomor_so || `SO-${so.id}`,
-      customerId: so.customer?.kode_pelanggan || (so.customer_id ? `CUST-${String(so.customer_id).padStart(3, '0')}` : '-'),
-      customer: so.customer?.nama_pelanggan || '-',
-      city: so.customer?.kota || 'Bandung',
-      invoice: so.nomor_so || `SO-${so.id}`,
-      rawDate: dateInfo.isoDate,
-      month: dateInfo.month,
-      detailDate: dateInfo.detailDate,
-      salesman: so.user?.nama_lengkap || user?.name || '-',
-      details: details.map((detail) => ({ itemNo: detail.barang?.kode_barang || '-', itemDesc: detail.barang?.nama_barang || '-', quantity: Number(detail.quantity) || 0, carton: Number(detail.carton) || 0, pack: Number(detail.pack) || 0 })),
-      itemNo: details.map((detail) => detail.barang?.kode_barang).filter(Boolean).join(', ') || '-',
-      itemDesc: details.length > 1
-        ? `${firstDetail.barang?.nama_barang || 'Barang'} (+${details.length - 1} item)`
-        : (firstDetail.barang?.nama_barang || '-'),
-      quantity: totalQty,
-      carton: totalCarton,
-      pack: totalPack,
-      salesAmount: totalAmount,
-      itemPrice: unitPrice,
-      status: statusMap[so.status] || 'Pending',
-    };
-  };
-
   // Muat Sales Order & Master Data dari backend jika login API aktif
   const fetchBackendSalesOrders = async (signal) => {
     if (!authToken) return [];
@@ -703,8 +778,22 @@ export default function PenjualanPage({
       page += 1;
     } while (page <= lastPage);
 
-    const mappedOrders = rows.map(mapBackendSalesOrder);
+    const cachedStatusOverrides = new Map(
+      orders
+        .filter((order) => order.frontendStatusOnly && order.backendId)
+        .map((order) => [String(order.backendId), order.status])
+    );
+    const mappedOrders = rows.map((order) => {
+      const mappedOrder = mapBackendSalesOrder(order, user?.name);
+      const orderId = String(mappedOrder.backendId);
+      const localStatus = frontendStatusOverrides.get(`${cacheKey}:${orderId}`)
+        || cachedStatusOverrides.get(orderId);
+      return localStatus
+        ? { ...mappedOrder, status: localStatus, frontendStatusOnly: true }
+        : mappedOrder;
+    });
     setOrders(mappedOrders);
+    setSalesOrdersLoading(false);
     window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
     return mappedOrders;
   };
@@ -719,6 +808,7 @@ export default function PenjualanPage({
 
     fetchBackendSalesOrders(controller.signal).catch((err) => {
       if (err?.name !== 'AbortError') {
+        setSalesOrdersLoading(false);
         console.error('Gagal memuat Sales Order:', err);
         setImportNotification({
           type: 'error',
@@ -981,6 +1071,7 @@ export default function PenjualanPage({
   // Buka dialog Buat Baru dan auto-generate nomor SO / Customer + tanggal otomatis
   const handleOpenCreateModal = () => {
     if (!canEditSales) return;
+    setEditingOrderId(null);
     const nextNum = orders.length + 1;
     const autoInvoice = `SO-2026-${String(nextNum).padStart(3, '0')}`;
     const autoCustId = `CUST-${String(nextNum).padStart(3, '0')}`;
@@ -1015,7 +1106,108 @@ export default function PenjualanPage({
     setIsCreateModalOpen(true);
   };
 
-  // Simpan Sales Order Baru (Backend API + fallback lokal)
+  const handleOpenEditModal = (order) => {
+    const detail = order.details?.[0];
+    if (!order.backendId || order.backendStatus !== 'Submitted' || order.details?.length !== 1) return;
+    if (!order.backendCustomerId || !detail?.backendBarangId) {
+      setImportNotification({
+        type: 'error',
+        message: 'Data pelanggan atau barang tidak lengkap sehingga Sales Order ini tidak dapat diedit.',
+      });
+      return;
+    }
+
+    setEditingOrderId(String(order.backendId));
+    setNewOrderForm({
+      backendCustomerId: order.backendCustomerId,
+      backendBarangId: detail.backendBarangId,
+      customerId: order.customerId,
+      customer: order.customer,
+      city: order.city || 'Bandung',
+      invoice: order.invoice,
+      rawDate: order.rawDate,
+      month: order.month,
+      detailDate: order.detailDate,
+      salesman: order.salesman,
+      itemNo: detail.itemNo,
+      itemDesc: detail.itemDesc,
+      quantity: String(detail.quantity || ''),
+      carton: String(detail.carton || ''),
+      pack: String(detail.pack || ''),
+      harga: String(detail.harga || ''),
+      status: order.status,
+    });
+    setIsCreateModalOpen(true);
+  };
+
+  const handleOpenCustomerModal = (customer = null) => {
+    setEditingCustomerId(customer ? String(customer.id) : null);
+    setCustomerForm(customer ? {
+      kode_pelanggan: customer.kode_pelanggan || '',
+      nama_pelanggan: customer.nama_pelanggan || '',
+      alamat: customer.alamat || '',
+      kota: customer.kota || '',
+      no_telepon: customer.no_telepon || '',
+      email: customer.email || '',
+    } : {
+      kode_pelanggan: '',
+      nama_pelanggan: '',
+      alamat: '',
+      kota: '',
+      no_telepon: '',
+      email: '',
+    });
+    setIsCustomerModalOpen(true);
+  };
+
+  const handleSaveCustomer = async (e) => {
+    e.preventDefault();
+    if (!authToken || isSavingCustomer) return;
+    setIsSavingCustomer(true);
+    try {
+      const response = await fetch(
+        editingCustomerId ? `/api/master/customers/${editingCustomerId}` : '/api/master/customers',
+        {
+          method: editingCustomerId ? 'PUT' : 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(customerForm),
+        }
+      );
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.status || !payload.data) {
+        const validationMessage = payload.errors ? Object.values(payload.errors).flat()[0] : null;
+        throw new Error(validationMessage || payload.message || 'Data pelanggan gagal disimpan.');
+      }
+
+      const savedCustomer = payload.data;
+      setMasterCustomers((current) => editingCustomerId
+        ? current.map((customer) => String(customer.id) === editingCustomerId ? savedCustomer : customer)
+        : [...current, savedCustomer]);
+      setNewOrderForm((current) => ({
+        ...current,
+        backendCustomerId: String(savedCustomer.id),
+        customerId: savedCustomer.kode_pelanggan,
+        customer: savedCustomer.nama_pelanggan,
+        city: savedCustomer.kota || 'Bandung',
+      }));
+      setIsCustomerModalOpen(false);
+      setImportNotification({
+        type: 'success',
+        message: payload.message || 'Data pelanggan berhasil disimpan ke database.',
+      });
+      setTimeout(() => setImportNotification(null), 4000);
+    } catch (error) {
+      setImportNotification({ type: 'error', message: error.message || 'Data pelanggan gagal disimpan.' });
+    } finally {
+      setIsSavingCustomer(false);
+    }
+  };
+
+  // Simpan Sales Order baru atau perubahan SO yang masih dapat diedit.
   const handleCreateOrder = async (e) => {
     e.preventDefault();
     if (!canEditSales || isSubmittingOrder) return;
@@ -1031,6 +1223,7 @@ export default function PenjualanPage({
     if (authToken) {
       setIsSubmittingOrder(true);
       try {
+        const requestedInitialStatus = newOrderForm.status || 'Pending';
         const selectedBrg = masterBarang.find((b) => String(b.id) === String(newOrderForm.backendBarangId));
         const cartonVal = Math.max(1, Number(newOrderForm.carton) || 1);
         const packPerCarton = Number(selectedBrg?.pack_per_carton || 1);
@@ -1051,8 +1244,9 @@ export default function PenjualanPage({
           ],
         };
 
-        const response = await fetch('/api/sales-orders', {
-          method: 'POST',
+        const isEditing = Boolean(editingOrderId);
+        const response = await fetch(isEditing ? `/api/sales-orders/${editingOrderId}` : '/api/sales-orders', {
+          method: isEditing ? 'PUT' : 'POST',
           headers: {
             Accept: 'application/json',
             'Content-Type': 'application/json',
@@ -1069,20 +1263,39 @@ export default function PenjualanPage({
           throw new Error(validationMsg || payload.message || 'Gagal menyimpan Sales Order ke server.');
         }
 
-        const mappedOrder = {
-          ...mapBackendSalesOrder(payload.data),
-          status: newOrderForm.status || 'Pending',
-        };
-        setOrders((prev) => [mappedOrder, ...prev]);
+        const backendOrder = mapBackendSalesOrder(payload.data);
+        const mappedOrder = isEditing
+          ? backendOrder
+          : {
+              ...backendOrder,
+              status: requestedInitialStatus,
+              ...(requestedInitialStatus === 'Terkirim (Lunas)'
+                ? { paymentStatus: 'Lunas' }
+                : requestedInitialStatus === 'Terkirim (Belum Lunas)'
+                  ? { paymentStatus: 'Belum_Lunas' }
+                  : {}),
+              ...(requestedInitialStatus !== backendOrder.status ? { frontendStatusOnly: true } : {}),
+            };
+        if (!isEditing && mappedOrder.frontendStatusOnly && mappedOrder.backendId) {
+          frontendStatusOverrides.set(`${cacheKey}:${mappedOrder.backendId}`, requestedInitialStatus);
+        }
+        setOrders((prev) => isEditing
+          ? prev.map((order) => String(order.backendId) === editingOrderId ? mappedOrder : order)
+          : [mappedOrder, ...prev])
         window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
         setActiveTab('Semua penjualan');
         setSelectedDateFilter('');
         setSearchQuery('');
         setCurrentPage(1);
         setIsCreateModalOpen(false);
+        setEditingOrderId(null);
         setImportNotification({
           type: 'success',
-          message: `Sales order "${mappedOrder.invoice}" (${mappedOrder.customer}) berhasil disimpan ke database!`,
+          message: isEditing
+            ? `Sales order "${mappedOrder.invoice}" berhasil diperbarui di database.`
+            : requestedInitialStatus === 'Pending'
+              ? `Sales order "${mappedOrder.invoice}" (${mappedOrder.customer}) berhasil disimpan ke database!`
+              : `Sales order "${mappedOrder.invoice}" tersimpan. Status ${requestedInitialStatus} hanya diperbarui di frontend, belum disimpan ke database.`,
         });
         setTimeout(() => setImportNotification(null), 4000);
         return;
@@ -1150,67 +1363,98 @@ export default function PenjualanPage({
     setTimeout(() => setImportNotification(null), 4000);
   };
 
-  // Ubah status langsung dari baris tabel (hanya untuk divisi penjualan / non-gudang)
-  const handleStatusChange = async (invoice, nextStatus) => {
+  // Status pilihan ini hanya mengubah tampilan Penjualan; backend belum diperbarui.
+  const handleStatusChange = (invoice, nextStatus) => {
     if (!canEditSales) return;
-    const targetOrder = orders.find((item) => item.invoice === invoice);
+    const updated = orders.map((item) => {
+      if (item.invoice !== invoice) return item;
+      const paymentStatus = nextStatus === 'Terkirim (Lunas)'
+        ? 'Lunas'
+        : nextStatus === 'Terkirim (Belum Lunas)'
+          ? 'Belum_Lunas'
+          : item.paymentStatus;
+      return {
+        ...item,
+        status: nextStatus,
+        ...(authToken ? { frontendStatusOnly: true } : {}),
+        ...(paymentStatus ? { paymentStatus } : {}),
+      };
+    });
+    const changedOrder = updated.find((item) => item.invoice === invoice);
+    if (authToken && changedOrder?.backendId) {
+      frontendStatusOverrides.set(`${cacheKey}:${changedOrder.backendId}`, nextStatus);
+    }
+    setOrders(updated);
 
-    if (authToken && targetOrder?.backendId && nextStatus === 'Dibatalkan') {
+    if (!authToken) {
       try {
-        const response = await fetch(`/api/sales-orders/${targetOrder.backendId}/cancel`, {
-          method: 'PATCH',
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-        });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok || !payload.status) {
-          const validationMsg = payload.errors
-            ? Object.values(payload.errors).flat()[0]
-            : null;
-          throw new Error(validationMsg || payload.message || 'Gagal membatalkan Sales Order.');
-        }
-
-        const mappedOrder = mapBackendSalesOrder(payload.data);
-        setOrders((prev) =>
-          prev.map((item) => (item.invoice === invoice ? mappedOrder : item))
-        );
-        window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
-        setImportNotification({
-          type: 'success',
-          message: `Sales order "${invoice}" berhasil dibatalkan.`,
-        });
-        setTimeout(() => setImportNotification(null), 4000);
-        return;
-      } catch (err) {
-        setImportNotification({
-          type: 'error',
-          message: err.message || 'Tidak dapat membatalkan Sales Order.',
-        });
-        setTimeout(() => setImportNotification(null), 5000);
-        return;
+        localStorage.setItem('kiky_excel_penjualan', JSON.stringify(updated));
+        window.dispatchEvent(new CustomEvent('kiky-excel-imported', { detail: updated }));
+      } catch (error) {
+        console.error('Gagal menyimpan status frontend:', error);
       }
     }
 
-    if (authToken) {
-      setImportNotification({
-        type: 'error',
-        message: 'Perubahan status tidak disimpan lokal. Gunakan proses backend yang sesuai agar data tetap sama dengan database.',
-      });
-      return;
-    }
+    setImportNotification({
+      type: 'success',
+      message: authToken
+        ? `Status ${invoice} diubah ke ${nextStatus} di frontend saja; belum tersimpan ke database.`
+        : `Status ${invoice} diubah ke ${nextStatus}.`,
+    });
+    setTimeout(() => setImportNotification(null), 5000);
+  };
 
-    const updated = orders.map((item) =>
-      item.invoice === invoice ? { ...item, status: nextStatus } : item
-    );
-    setOrders(updated);
+  const handlePaymentStatusChange = async (order, nextStatus) => {
+    if (!authToken || !canEditSales || !order.backendId) return;
     try {
-      localStorage.setItem('kiky_excel_penjualan', JSON.stringify(updated));
-      window.dispatchEvent(new CustomEvent('kiky-excel-imported', { detail: updated }));
-    } catch (err) {
-      console.error(err);
+      const response = await fetch(`/api/sales-orders/${order.backendId}/payment-status`, {
+        method: 'PATCH',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ status_pembayaran: nextStatus }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.status) {
+        const validationMsg = payload.errors ? Object.values(payload.errors).flat()[0] : null;
+        throw new Error(validationMsg || payload.message || 'Gagal memperbarui status pembayaran.');
+      }
+
+      setOrders((previous) => previous.map((item) => {
+        if (item.invoice !== order.invoice) return item;
+        return {
+          ...item,
+          paymentStatus: nextStatus,
+          status: item.frontendStatusOnly
+            ? item.status
+            : item.backendStatus === 'Selesai' || item.backendShipmentStatus === 'Selesai'
+              ? 'Selesai'
+              : item.backendShipmentStatus === 'Diperjalanan'
+                ? `Terkirim (${nextStatus === 'Lunas' ? 'Lunas' : 'Belum Lunas'})`
+                : item.status,
+        };
+      }));
+      window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
+      setImportNotification({ type: 'success', message: `Status pembayaran ${order.invoice} diperbarui.` });
+      setTimeout(() => setImportNotification(null), 4000);
+    } catch (error) {
+      setImportNotification({ type: 'error', message: error.message || 'Status pembayaran gagal diperbarui.' });
+      setTimeout(() => setImportNotification(null), 5000);
     }
+  };
+
+  const handleReturnSaved = async (message) => {
+    setReturnOrder(null);
+    try {
+      await fetchBackendSalesOrders();
+      window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
+      setImportNotification({ type: 'success', message });
+    } catch (error) {
+      setImportNotification({ type: 'error', message: error.message || 'Retur tersimpan, tetapi daftar Sales Order gagal dimuat ulang.' });
+    }
+    setTimeout(() => setImportNotification(null), 5000);
   };
 
   // Ekspor Data ke Excel (.xlsx)
@@ -1270,7 +1514,9 @@ export default function PenjualanPage({
     const matched = orders.filter((order) => {
       const orderStatus = order.status || 'Pending';
       const matchesTab =
-        activeTab === 'Semua penjualan' || orderStatus === activeTab;
+          activeTab === 'Semua penjualan' ||
+          orderStatus === activeTab ||
+          (activeTab === 'Selesai' && order.backendStatus === 'Selesai');
 
       const matchesDate =
         !selectedDateFilter ||
@@ -1311,6 +1557,15 @@ export default function PenjualanPage({
     const start = (currentPage - 1) * pageSize;
     return filteredOrders.slice(start, start + pageSize);
   }, [filteredOrders, currentPage, pageSize]);
+
+  const salesMetrics = useMemo(() => ({
+    totalValue: orders.reduce((total, order) => total + (Number(order.salesAmount) || 0), 0),
+    pendingCount: orders.filter((order) => order.status === 'Pending').length,
+    returnCount: orders.filter((order) => order.status === 'Retur').length,
+  }), [orders]);
+  const salesValueInMillions = new Intl.NumberFormat('id-ID', {
+    maximumFractionDigits: 2,
+  }).format(salesMetrics.totalValue / 1_000_000);
 
   return (
     <div className="min-h-screen bg-[#F1F5F9] dark:bg-[#081524] text-slate-800 dark:text-slate-100 font-sans">
@@ -1437,7 +1692,9 @@ export default function PenjualanPage({
             />
           </div>
           <span className="text-slate-400">
-            Total {filteredOrders.length} baris data terdaftar
+            {salesOrdersLoading && orders.length === 0
+              ? 'Memuat data Sales Order...'
+              : `Total ${filteredOrders.length} baris data terdaftar`}
           </span>
         </div>
 
@@ -1453,13 +1710,19 @@ export default function PenjualanPage({
             </div>
             <div>
               <div className="text-2xl font-bold flex items-baseline gap-1">
-                Rp184,25
-                <span className="text-sm font-normal text-slate-300">juta</span>
+                {salesOrdersLoading && orders.length === 0 ? (
+                  'Memuat...'
+                ) : (
+                  <>
+                    Rp{salesValueInMillions}
+                    <span className="text-sm font-normal text-slate-300">juta</span>
+                  </>
+                )}
               </div>
               <div className="mt-4 pt-3 border-t border-slate-700/60 text-[11px] text-slate-400">
                 <p>{activePeriodLabel}</p>
                 <p className="text-slate-300 font-medium mt-0.5">
-                  + 12% vs periode sebelumnya
+                  Berdasarkan data Sales Order tersimpan
                 </p>
               </div>
             </div>
@@ -1475,7 +1738,7 @@ export default function PenjualanPage({
             </div>
             <div>
               <div className="text-2xl font-bold text-slate-900 flex items-baseline gap-1">
-                {filteredOrders.length}
+                {salesOrdersLoading && orders.length === 0 ? 'Memuat...' : orders.length}
                 <span className="text-sm font-normal text-slate-400">data</span>
               </div>
               <div className="mt-4 pt-3 border-t border-slate-100 text-[11px]">
@@ -1495,12 +1758,12 @@ export default function PenjualanPage({
             </div>
             <div>
               <div className="text-2xl font-bold text-slate-900 flex items-baseline gap-1">
-                12
+                {salesOrdersLoading && orders.length === 0 ? 'Memuat...' : salesMetrics.pendingCount}
                 <span className="text-sm font-normal text-slate-400">order</span>
               </div>
               <div className="mt-4 pt-3 border-t border-slate-100 text-[11px]">
                 <p className="font-medium text-slate-700">Perlu konfirmasi penjualan</p>
-                <p className="text-slate-400 mt-0.5">Termasuk 2 order pantauan</p>
+                <p className="text-slate-400 mt-0.5">Berdasarkan status Sales Order</p>
               </div>
             </div>
           </div>
@@ -1515,12 +1778,12 @@ export default function PenjualanPage({
             </div>
             <div>
               <div className="text-2xl font-bold text-slate-900 flex items-baseline gap-1">
-                3
+                {salesOrdersLoading && orders.length === 0 ? 'Memuat...' : salesMetrics.returnCount}
                 <span className="text-sm font-normal text-slate-400">order</span>
               </div>
               <div className="mt-4 pt-3 border-t border-slate-100 text-[11px]">
                 <p className="font-medium text-slate-700">Retur pada periode ini</p>
-                <p className="text-slate-400 mt-0.5">1 order perlu pemeriksaan</p>
+                <p className="text-slate-400 mt-0.5">Jumlah retur yang tercatat</p>
               </div>
             </div>
           </div>
@@ -1565,7 +1828,10 @@ export default function PenjualanPage({
               const tabCount =
                 tab.label === 'Semua penjualan'
                   ? orders.length
-                  : orders.filter((o) => (o.status || 'Pending') === tab.label).length;
+                  : orders.filter((o) =>
+                    (o.status || 'Pending') === tab.label ||
+                    (tab.label === 'Selesai' && o.backendStatus === 'Selesai')
+                  ).length;
 
               return (
                 <button
@@ -1777,20 +2043,82 @@ export default function PenjualanPage({
 
                       {/* Status di paling ujung kanan */}
                       <td className="py-3.5 pl-3 pr-5 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="flex flex-col items-start gap-1.5">
+                          <div className="inline-flex items-center gap-1.5">
                           <OrderStatusBadge status={order.status} />
+                          {authToken && order.backendStatus === 'Selesai' && (
+                            <span className="text-[10px] text-slate-400">SO Selesai</span>
+                          )}
                           {canEditSales && (
                             <select
-                              value={order.status || 'Pending'}
+                              value={authToken ? '' : (order.status || 'Pending')}
                               onChange={(e) => handleStatusChange(order.invoice, e.target.value)}
-                              aria-label={`Ubah status ${order.invoice}`}
+                              aria-label={`${authToken ? 'Aksi status' : 'Ubah status'} ${order.invoice}`}
                               className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg px-1.5 py-1 focus:outline-none cursor-pointer"
                             >
-                              <option value="Pending">Pending</option>
-                              <option value="Dikonfirmasi">Dikonfirmasi</option>
-                              <option value="Retur">Retur</option>
-                              <option value="Dibatalkan">Dibatalkan</option>
+                              {authToken ? (
+                                <>
+                                  <option value="" disabled>Status Penjualan</option>
+                                  <optgroup label="Status Penjualan">
+                                    <option value="Pending">Pending</option>
+                                    <option value="Selesai">Selesai</option>
+                                    <option value="Retur">Retur</option>
+                                    <option value="Batal">Batal</option>
+                                    <option value="Terkirim (Lunas)">Terkirim (Lunas)</option>
+                                    <option value="Terkirim (Belum Lunas)">Terkirim (Belum Lunas)</option>
+                                  </optgroup>
+                                </>
+                              ) : (
+                                <>
+                                  <option value="Pending">Pending</option>
+                                  <option value="Selesai">Selesai</option>
+                                  <option value="Retur">Retur</option>
+                                  <option value="Batal">Batal</option>
+                                  <option value="Terkirim (Lunas)">Terkirim (Lunas)</option>
+                                  <option value="Terkirim (Belum Lunas)">Terkirim (Belum Lunas)</option>
+                                </>
+                              )}
                             </select>
+                          )}
+                          {authToken && canEditSales && order.backendShipmentStatus === 'Selesai' && (
+                            <button
+                              type="button"
+                              onClick={() => setReturnOrder(order)}
+                              title={`Catat retur ${order.invoice}`}
+                              aria-label={`Catat retur ${order.invoice}`}
+                              className="rounded-lg border border-purple-200 bg-white p-1.5 text-purple-700 hover:bg-purple-50"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {authToken && order.backendStatus === 'Submitted' && order.details?.length === 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditModal(order)}
+                              title={`Edit ${order.invoice}`}
+                              aria-label={`Edit ${order.invoice}`}
+                              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          </div>
+                          {authToken && order.frontendStatusOnly && (
+                            <span className="text-[9px] text-slate-400"></span>
+                          )}
+                          {authToken && canEditSales && (
+                            <label className="inline-flex items-center gap-1 text-[10px] text-slate-500">
+                              Pembayaran
+                              <select
+                                value={order.paymentStatus || 'Belum_Lunas'}
+                                onChange={(event) => handlePaymentStatusChange(order, event.target.value)}
+                                aria-label={`Status pembayaran ${order.invoice}`}
+                                className="rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[10px] text-slate-700"
+                              >
+                                <option value="Belum_Lunas">Belum Lunas</option>
+                                <option value="Lunas">Lunas</option>
+                              </select>
+                            </label>
                           )}
                         </div>
                       </td>
@@ -1799,7 +2127,9 @@ export default function PenjualanPage({
                 ) : (
                   <tr>
                     <td colSpan={14} className="py-12 text-center text-xs text-slate-400">
-                      Tidak ada data penjualan yang cocok dengan pencarian "{searchQuery}".
+                      {salesOrdersLoading
+                        ? 'Sedang memuat Sales Order dari database...'
+                        : `Tidak ada data penjualan yang cocok dengan pencarian "${searchQuery}".`}
                     </td>
                   </tr>
                 )}
@@ -1884,8 +2214,8 @@ export default function PenjualanPage({
                   <Plus className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900">Buat Sales Order Baru</h3>
-                  <p className="text-[11px] text-slate-500">Tambah data order transaksi penjualan cabang</p>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">{editingOrderId ? 'Edit Sales Order' : 'Buat Sales Order Baru'}</h3>
+                  <p className="text-[11px] text-slate-500">{editingOrderId ? 'Perbarui Sales Order yang belum diproses Gudang' : 'Tambah data order transaksi penjualan cabang'}</p>
                 </div>
               </div>
               <button
@@ -1951,6 +2281,85 @@ export default function PenjualanPage({
                       placeholder="Contoh: Toko KIKY Prima"
                       className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
                     />
+                  )}
+                  {authToken && (
+                    <div className="mt-1.5 flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenCustomerModal()}
+                        className="text-[11px] font-semibold text-[#1b2b44] hover:underline"
+                      >
+                        Tambah pelanggan
+                      </button>
+                      {newOrderForm.backendCustomerId && masterCustomers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenCustomerModal(masterCustomers.find((customer) => String(customer.id) === String(newOrderForm.backendCustomerId)))}
+                          className="text-[11px] font-semibold text-[#1b2b44] hover:underline"
+                        >
+                          Edit pelanggan terpilih
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {canEditSales && authToken && isCustomerModalOpen && (
+                    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4">
+                      <form
+                        onSubmit={handleSaveCustomer}
+                        className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] p-5 shadow-2xl"
+                      >
+                        <div className="mb-4 flex items-center justify-between">
+                          <div>
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                              {editingCustomerId ? 'Edit Pelanggan' : 'Tambah Pelanggan'}
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Data akan disimpan ke database.</p>
+                          </div>
+                          <button type="button" onClick={() => setIsCustomerModalOpen(false)} aria-label="Tutup">
+                            <X className="h-4 w-4 text-slate-500" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          {[
+                            ['kode_pelanggan', 'Kode Pelanggan'],
+                            ['nama_pelanggan', 'Nama Pelanggan'],
+                            ['alamat', 'Alamat'],
+                            ['kota', 'Kota'],
+                            ['no_telepon', 'No. Telepon'],
+                            ['email', 'Email'],
+                          ].map(([field, label]) => (
+                            <label key={field} className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                              {label}
+                              <input
+                                type={field === 'email' ? 'email' : 'text'}
+                                required={field === 'nama_pelanggan'}
+                                value={customerForm[field]}
+                                onChange={(event) => setCustomerForm({ ...customerForm, [field]: event.target.value })}
+                                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 font-normal text-slate-800 dark:text-slate-100"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                        <div className="mt-5 flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setIsCustomerModalOpen(false)}
+                            disabled={isSavingCustomer}
+                            className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={isSavingCustomer}
+                            className="rounded-lg bg-[#1b2b44] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
+                          >
+                            {isSavingCustomer ? 'Menyimpan...' : 'Simpan Pelanggan'}
+                          </button>
+                        </div>
+                      </form>
+                    </div>
                   )}
                 </div>
 
@@ -2043,22 +2452,30 @@ export default function PenjualanPage({
                   />
                 </div>
 
-                {/* Status Penjualan */}
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Status Penjualan
-                  </label>
-                  <select
-                    value={newOrderForm.status}
-                    onChange={(e) => setNewOrderForm({ ...newOrderForm, status: e.target.value })}
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 cursor-pointer"
-                  >
-                    <option value="Pending">Pending</option>
-                    <option value="Dikonfirmasi">Dikonfirmasi</option>
-                    <option value="Retur">Retur</option>
-                    <option value="Dibatalkan">Dibatalkan</option>
-                  </select>
-                </div>
+                {(!authToken || !editingOrderId) && (
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Status Awal Penjualan
+                    </label>
+                    <select
+                      value={newOrderForm.status || 'Pending'}
+                      onChange={(e) => setNewOrderForm({ ...newOrderForm, status: e.target.value })}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 cursor-pointer"
+                    >
+                      <option value="Pending">Pending</option>
+                      <option value="Selesai">Selesai</option>
+                      <option value="Retur">Retur</option>
+                      <option value="Batal">Batal</option>
+                      <option value="Terkirim (Lunas)">Terkirim (Lunas)</option>
+                      <option value="Terkirim (Belum Lunas)">Terkirim (Belum Lunas)</option>
+                    </select>
+                    {authToken && !editingOrderId && (
+                      <p className="mt-1 text-[10px] text-slate-500">
+                        Status pilihan hanya ditampilkan di frontend dan belum disimpan ke database.
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Item No. */}
                 <div>
@@ -2204,12 +2621,21 @@ export default function PenjualanPage({
                   disabled={isSubmittingOrder}
                   className="px-4 py-2 bg-[#1B2A4A] text-white hover:bg-[#142038] rounded-xl text-xs font-semibold cursor-pointer transition shadow-sm disabled:opacity-60"
                 >
-                  {isSubmittingOrder ? 'Menyimpan...' : 'Simpan Sales Order'}
+                  {isSubmittingOrder ? 'Menyimpan...' : editingOrderId ? 'Simpan Perubahan' : 'Simpan Sales Order'}
                 </button>
               </div>
             </form>
           </div>
         </div>
+      )}
+      {returnOrder && authToken && (
+        <ReturnModal
+          salesOrderId={returnOrder.backendId}
+          orderLabel={returnOrder.invoice}
+          token={authToken}
+          onClose={() => setReturnOrder(null)}
+          onSaved={handleReturnSaved}
+        />
       )}
     </div>
   );
