@@ -45,8 +45,10 @@
 }
 /* Tema global untuk layar yang belum memiliki utilitas Tailwind dark:* */
 @layer base {
+  html.dark [class~='bg-white/50']:not([class*='dark:bg-']),
   html.dark [class~='bg-white']:not([class*='dark:bg-']),
   html.dark [class~='bg-white/70']:not([class*='dark:bg-']),
+  html.dark [class~='bg-slate-25']:not([class*='dark:bg-']),
   html.dark [class~='bg-slate-50']:not([class*='dark:bg-']),
   html.dark [class~='bg-slate-50/50']:not([class*='dark:bg-']),
   html.dark [class~='bg-slate-50/70']:not([class*='dark:bg-']),
@@ -56,6 +58,10 @@
   html.dark [class~='bg-slate-200']:not([class*='dark:bg-']),
   html.dark [class~='bg-slate-200/50']:not([class*='dark:bg-']),
   html.dark [class~='bg-slate-200/60']:not([class*='dark:bg-']),
+  html.dark [class~='bg-slate-300']:not([class*='dark:bg-']),
+  html.dark [class~='bg-slate-800']:not([class*='dark:bg-']),
+  html.dark [class~='bg-slate-900']:not([class*='dark:bg-']),
+  html.dark [class~='bg-slate-950']:not([class*='dark:bg-']),
   html.dark [class~='bg-[#f3f5f9]']:not([class*='dark:bg-']),
   html.dark [class~='bg-[#eef0fa]']:not([class*='dark:bg-']),
   html.dark [class~='bg-[#F1F5F9]']:not([class*='dark:bg-']) {
@@ -78,6 +84,7 @@
     color: #cbd5e1 !important;
   }
 
+  html.dark [class~='text-slate-300']:not([class*='dark:text-']),
   html.dark [class~='text-slate-400']:not([class*='dark:text-']) {
     color: #94a3b8 !important;
   }
@@ -88,7 +95,9 @@
   html.dark [class~='border-slate-200/70']:not([class*='dark:border-']),
   html.dark [class~='border-slate-200/80']:not([class*='dark:border-']),
   html.dark [class~='border-slate-200/90']:not([class*='dark:border-']),
-  html.dark [class~='border-slate-300']:not([class*='dark:border-']) {
+  html.dark [class~='border-slate-300']:not([class*='dark:border-']),
+  html.dark [class~='border-slate-700']:not([class*='dark:border-']),
+  html.dark [class~='border-slate-800']:not([class*='dark:border-']) {
     border-color: #263b55 !important;
   }
 
