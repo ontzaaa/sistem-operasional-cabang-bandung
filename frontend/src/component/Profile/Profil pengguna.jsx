@@ -178,7 +178,7 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
   }
 
   return (
-    <div className="w-full space-y-6">
+    <div className="w-full space-y-6 text-slate-800 dark:text-slate-100">
       {(profileNotice || isLoadingProfile) && (
         <div className={`rounded-xl border px-4 py-3 text-sm ${profileNotice?.type === 'error' ? 'border-rose-200 bg-rose-50 text-rose-700' : profileNotice?.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-white text-slate-500'}`}>
           {profileNotice?.message || 'Memuat profil dari server...'}

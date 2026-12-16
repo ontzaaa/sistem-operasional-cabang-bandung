@@ -842,7 +842,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                   <tr className="bg-slate-50 dark:bg-[#081524] border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     <th className="py-3 px-4 sm:px-5">No. SO &amp; Pelanggan</th>
                     <th className="py-3 px-4">Volume</th>
-                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">Status Pengiriman</th>
                     <th className="py-3 px-4">Progres &amp; Jadwal</th>
                     <th className="py-3 px-4 sm:pr-5 text-right">Aksi</th>
                   </tr>
@@ -929,7 +929,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                   ) : (
                     <tr>
                       <td colSpan={5} className="py-10 text-center text-xs text-slate-400">
-                        Tidak ada antrean order yang cocok.
+                        Belum ada order di antrean. Status pengiriman akan tampil setelah order masuk.
                       </td>
                     </tr>
                   )}

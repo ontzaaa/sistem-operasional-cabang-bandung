@@ -164,7 +164,7 @@ export default function Register({ onNavigateToLogin, onSwitchToLogin }) {
   }
 
   return (
-    <div className="relative flex min-h-screen w-full bg-white font-sans text-slate-800 antialiased selection:bg-[#1b2b44] selection:text-white overflow-x-hidden">
+    <div className="relative flex min-h-screen w-full bg-white dark:bg-[#081524] font-sans text-slate-800 dark:text-slate-100 antialiased selection:bg-[#1b2b44] selection:text-white overflow-x-hidden">
 
       {/* Kolom Kiri: Form Registrasi */}
       <div className="relative flex w-full flex-col justify-between px-6 py-8 sm:px-12 md:px-16 lg:w-1/2 lg:py-10 xl:px-20">

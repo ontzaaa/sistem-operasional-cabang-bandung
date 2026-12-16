@@ -453,9 +453,9 @@ export default function PenjualanPage({
   user = { name: 'Andi Wijaya', role: 'Penjualan' },
   onBack,
 }) {
-  const normalizedRole = String(user?.role || '').trim().toLowerCase();
-  const isWarehouseViewer = normalizedRole === 'gudang';
-  const canEditSales = !isWarehouseViewer;
+  const normalizedDivision = String(user?.department || user?.division || user?.divisi || user?.role || '').trim().toLowerCase();
+  const isWarehouseViewer = normalizedDivision === 'gudang';
+  const canEditSales = ['penjualan', 'admin'].includes(normalizedDivision);
   const authToken = user?.token || '';
 
   const [orders, setOrders] = useState(authToken ? [] : defaultOrders);
@@ -660,7 +660,8 @@ export default function PenjualanPage({
       month: dateInfo.month,
       detailDate: dateInfo.detailDate,
       salesman: so.user?.nama_lengkap || user?.name || '-',
-      itemNo: firstDetail.barang?.kode_barang || '-',
+      details: details.map((detail) => ({ itemNo: detail.barang?.kode_barang || '-', itemDesc: detail.barang?.nama_barang || '-', quantity: Number(detail.quantity) || 0, carton: Number(detail.carton) || 0, pack: Number(detail.pack) || 0 })),
+      itemNo: details.map((detail) => detail.barang?.kode_barang).filter(Boolean).join(', ') || '-',
       itemDesc: details.length > 1
         ? `${firstDetail.barang?.nama_barang || 'Barang'} (+${details.length - 1} item)`
         : (firstDetail.barang?.nama_barang || '-'),
@@ -807,6 +808,7 @@ export default function PenjualanPage({
         });
 
         const payload = await response.json().catch(() => ({}));
+
         if (!response.ok || !payload.status) {
           throw new Error(payload.error || payload.message || 'Gagal mengimpor file Excel ke server.');
         }
@@ -1067,7 +1069,10 @@ export default function PenjualanPage({
           throw new Error(validationMsg || payload.message || 'Gagal menyimpan Sales Order ke server.');
         }
 
-        const mappedOrder = mapBackendSalesOrder(payload.data);
+        const mappedOrder = {
+          ...mapBackendSalesOrder(payload.data),
+          status: newOrderForm.status || 'Pending',
+        };
         setOrders((prev) => [mappedOrder, ...prev]);
         window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
         setActiveTab('Semua penjualan');
@@ -1308,7 +1313,7 @@ export default function PenjualanPage({
   }, [filteredOrders, currentPage, pageSize]);
 
   return (
-    <div className="min-h-screen bg-[#F1F5F9] text-slate-800 font-sans">
+    <div className="min-h-screen bg-[#F1F5F9] dark:bg-[#081524] text-slate-800 dark:text-slate-100 font-sans">
       {/* Input File Tersembunyi untuk Import Excel */}
       <input
         ref={fileInputRef}
@@ -1317,7 +1322,6 @@ export default function PenjualanPage({
         onChange={handleFileUpload}
         className="hidden"
       />
-
       {/* Top Navbar */}
       <header className="bg-white border-b border-slate-200 px-6 h-14 flex items-center justify-between sticky top-0 z-10">
         <div className="flex items-center gap-3 text-sm">
@@ -1675,25 +1679,6 @@ export default function PenjualanPage({
                   <th className="py-3 px-3 text-right whitespace-nowrap">Quantity</th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">Carton</th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">Pack</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Berat(KG)</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Sales Amount</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Item Price</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Item Price</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Disc.1</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Disc.2</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Disc.3</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Disc.4</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Item Category</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Type</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">ID</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Gudang</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Outlet</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">No PO</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Kelompok</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Induk</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Nama Induk</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Group Relasi</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Keterangan</th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">Nama Sales</th>
                   <th className="py-3 pl-3 pr-5 whitespace-nowrap">Status</th>
                 </tr>
@@ -1750,16 +1735,18 @@ export default function PenjualanPage({
                           <span className="text-slate-300 font-mono text-xs">-</span>
                         )}
                       </td>
-
-                      {/* Item Desc. */}
-                      <td className="py-3.5 px-3">
-                        {order.itemDesc && order.itemDesc !== '-' ? (
-                          <span className="font-semibold text-slate-800">{order.itemDesc}</span>
-                        ) : (
-                          <span className="text-slate-400 text-xs italic font-normal">
-                            Kosong (belum ada isinya)
-                          </span>
-                        )}
+                      {/* Item Desc. — seluruh detail barang dalam satu Sales Order */}
+                      <td className="py-3.5 px-3 min-w-[220px]">
+                        {order.details?.length ? (
+                          <div className="space-y-2">
+                            {order.details.map((detail, index) => (
+                              <div key={`${order.invoice}-detail-${index}`} className="border-b border-slate-100 pb-1.5 last:border-0 last:pb-0">
+                                <div className="font-semibold text-slate-800">{detail.itemDesc}</div>
+                                <div className="mt-0.5 text-[10px] text-slate-500">{detail.itemNo} · {Number(detail.quantity).toLocaleString('id-ID')} pcs · {Number(detail.carton).toLocaleString('id-ID')} carton · {Number(detail.pack).toLocaleString('id-ID')} pack</div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : order.itemDesc && order.itemDesc !== '-' ? <span className="font-semibold text-slate-800">{order.itemDesc}</span> : <span className="text-slate-400 text-xs italic font-normal">Kosong (belum ada isinya)</span>}
                       </td>
 
                       {/* Quantity */}
@@ -1780,35 +1767,10 @@ export default function PenjualanPage({
                         )}
                       </td>
 
-                      {/* Pack, Berat, Sales Amount, Item Price 1 & 2 */}
+                      {/* Pack */}
                       <td className="py-3.5 px-3 text-right font-semibold text-slate-700 whitespace-nowrap">
                         {order.pack && Number(order.pack) > 0 ? Number(order.pack).toLocaleString('id-ID') : '-'}
                       </td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right font-semibold text-slate-900 whitespace-nowrap">
-                        {order.salesAmount && Number(order.salesAmount) > 0 ? `Rp ${Number(order.salesAmount).toLocaleString('id-ID')}` : '-'}
-                      </td>
-                      <td className="py-3.5 px-3 text-right text-slate-700 whitespace-nowrap">
-                        {order.itemPrice && Number(order.itemPrice) > 0 ? `Rp ${Number(order.itemPrice).toLocaleString('id-ID')}` : '-'}
-                      </td>
-                      <td className="py-3.5 px-3 text-right text-slate-700 whitespace-nowrap">
-                        {order.itemPrice && Number(order.itemPrice) > 0 ? `Rp ${Number(order.itemPrice).toLocaleString('id-ID')}` : '-'}
-                      </td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
-                      <td className="py-3.5 px-3 text-right text-slate-300 whitespace-nowrap">-</td>
                       <td className="py-3.5 px-3 text-right text-slate-600 whitespace-nowrap">
                         {order.salesman}
                       </td>
@@ -1836,7 +1798,7 @@ export default function PenjualanPage({
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={33} className="py-12 text-center text-xs text-slate-400">
+                    <td colSpan={14} className="py-12 text-center text-xs text-slate-400">
                       Tidak ada data penjualan yang cocok dengan pencarian "{searchQuery}".
                     </td>
                   </tr>
@@ -2212,6 +2174,18 @@ export default function PenjualanPage({
                     placeholder="Contoh: 10"
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 font-semibold text-indigo-700"
                   />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Pack</label>
+                  <input type="number" value={newOrderForm.pack} readOnly className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Item Price / PCS</label>
+                  <input type="number" min="0" value={newOrderForm.harga} onChange={(e) => setNewOrderForm({ ...newOrderForm, harga: e.target.value })} placeholder="Harga per PCS" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Sales Amount</label>
+                  <input type="text" readOnly value={newOrderForm.quantity && newOrderForm.harga ? new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(newOrderForm.quantity) * Number(newOrderForm.harga)) : '-'} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold" />
                 </div>
               </div>
 

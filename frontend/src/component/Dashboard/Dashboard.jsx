@@ -149,15 +149,32 @@ const defaultSalesOrders = [
 export default function Dashboard({
   user = { name: 'Andi Wijaya', role: 'Operasional Gudang & Penjualan' },
   initialMenu = 'dashboard',
-  onLogout
+  onLogout,
+  onUserUpdate
 }) {
-  const [activeMenu, setActiveMenu] = useState(initialMenu)
+  const [activeMenu, setActiveMenu] = useState(() => {
+    try {
+      return localStorage.getItem('kiky_active_menu') || initialMenu
+    } catch {
+      return initialMenu
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('kiky_active_menu', activeMenu)
+    } catch {}
+  }, [activeMenu])
+
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false)
 
   const requestLogout = () => setShowLogoutConfirm(true)
   const confirmLogout = () => {
     setShowLogoutConfirm(false)
+    try {
+      localStorage.removeItem('kiky_active_menu')
+    } catch {}
     onLogout?.()
   }
 
@@ -171,8 +188,60 @@ export default function Dashboard({
   const [salesSearch, setSalesSearch] = useState('')
   const [salesFilter, setSalesFilter] = useState('semua')
 
-  // Sinkronisasi data Penjualan dari localStorage
+  const mapBackendSalesOrder = (order) => {
+    const details = Array.isArray(order?.detail_sales_order)
+      ? order.detail_sales_order
+      : Array.isArray(order?.detailSalesOrder)
+        ? order.detailSalesOrder
+        : []
+    const shipment = order?.pengiriman_gudang || order?.pengirimanGudang || null
+    const totalCarton = details.reduce((sum, detail) => sum + (Number(detail.carton) || 0), 0)
+    const totalQuantity = details.reduce((sum, detail) => sum + (Number(detail.quantity) || 0), 0)
+    const totalValue = Number(order?.grand_total ?? order?.subtotal ?? details.reduce((sum, detail) => sum + (Number(detail.subtotal) || 0), 0)) || 0
+    const dateValue = String(order?.tanggal_so || order?.created_at || '').slice(0, 10)
+    const parsedDate = dateValue ? new Date(`${dateValue}T00:00:00`) : null
+    const statusMap = {
+      Submitted: 'Pending',
+      Diproses: 'Dikonfirmasi',
+      Selesai: 'Dikonfirmasi',
+      Cancelled: 'Dibatalkan',
+    }
+    const warehouseStatusMap = {
+      Menunggu_Picking: 'Menunggu diproses',
+      Proses_Picking: 'Proses picking',
+      Proses_Packing: 'Proses packing',
+      Siap_Kirim: 'Siap kirim',
+      Diperjalanan: 'Dalam pengiriman',
+      Selesai: 'Terkirim',
+    }
+    const firstDetail = details[0] || {}
+    const itemNames = details.map((detail) => detail.barang?.nama_barang).filter(Boolean)
+
+    return {
+      id: order?.nomor_so || `SO-${order?.id || ''}`,
+      backendId: order?.id,
+      invoice: order?.nomor_so || `SO-${order?.id || ''}`,
+      date: parsedDate && !Number.isNaN(parsedDate.getTime())
+        ? parsedDate.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })
+        : '-',
+      salesperson: order?.user?.nama_lengkap || '-',
+      box: totalCarton || totalQuantity,
+      status: statusMap[order?.status] || order?.status || 'Pending',
+      totalValue,
+      total: `Rp ${totalValue.toLocaleString('id-ID')}`,
+      customer: order?.customer?.nama_pelanggan || '-',
+      city: order?.customer?.kota || 'Bandung',
+      itemNo: firstDetail.barang?.kode_barang || '-',
+      itemDesc: itemNames.length > 1 ? `${itemNames[0]} (+${itemNames.length - 1} item)` : (itemNames[0] || '-'),
+      warehouseStatus: order?.status === 'Cancelled'
+        ? 'Dibatalkan'
+        : warehouseStatusMap[shipment?.status_pengiriman] || 'Menunggu diproses',
+    }
+  }
+
+  // Akun terautentikasi memulai tanpa data contoh; data akan diambil dari API.
   const [salesOrders, setSalesOrders] = useState(() => {
+    if (user?.token) return []
     try {
       const stored = localStorage.getItem('kiky_excel_penjualan')
       if (stored) {
@@ -198,15 +267,17 @@ export default function Dashboard({
     }
     return defaultSalesOrders
   })
+  const [salesSyncError, setSalesSyncError] = useState('')
+  const [salesLoading, setSalesLoading] = useState(Boolean(user?.token))
 
-  // Sinkronisasi realtime
   useEffect(() => {
-    const handleSync = () => {
-      try {
-        const stored = localStorage.getItem('kiky_excel_penjualan')
-        if (stored) {
+    if (!user?.token) {
+      const handleLocalSync = () => {
+        try {
+          const stored = localStorage.getItem('kiky_excel_penjualan')
+          if (!stored) return
           const parsed = JSON.parse(stored)
-          if (Array.isArray(parsed) && parsed.length > 0) {
+          if (Array.isArray(parsed)) {
             setSalesOrders(parsed.map((item, idx) => ({
               ...item,
               id: item.id || item.invoice || `SO-2026-${String(idx + 1).padStart(3, '0')}`,
@@ -221,19 +292,73 @@ export default function Dashboard({
               warehouseStatus: item.warehouseStatus || (item.status === 'Dikonfirmasi' ? 'Diproses' : item.status === 'Retur' ? 'Retur' : 'Menunggu')
             })))
           }
+        } catch (err) {
+          console.error('Gagal sinkron data lokal:', err)
         }
-      } catch (err) {
-        console.error('Gagal sinkron data:', err)
+      }
+      window.addEventListener('storage', handleLocalSync)
+      window.addEventListener('kiky-excel-imported', handleLocalSync)
+      return () => {
+        window.removeEventListener('storage', handleLocalSync)
+        window.removeEventListener('kiky-excel-imported', handleLocalSync)
       }
     }
 
-    window.addEventListener('storage', handleSync)
-    window.addEventListener('kiky-excel-imported', handleSync)
-    return () => {
-      window.removeEventListener('storage', handleSync)
-      window.removeEventListener('kiky-excel-imported', handleSync)
+    if (activeMenu !== 'dashboard') return undefined
+
+    let requestController
+    let isCurrent = true
+    const loadSalesOrders = async () => {
+      requestController?.abort()
+      requestController = new AbortController()
+      setSalesLoading(true)
+      setSalesSyncError('')
+      try {
+        const rows = []
+        let page = 1
+        let lastPage = 1
+        do {
+          const response = await fetch(`/api/sales-orders?per_page=100&page=${page}`, {
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${user.token}`,
+            },
+            signal: requestController.signal,
+          })
+          const payload = await response.json().catch(() => ({}))
+          if (!response.ok || !payload?.status) {
+            throw new Error(payload?.message || `Gagal mengambil data penjualan (HTTP ${response.status}).`)
+          }
+          const pageData = payload.data
+          const pageRows = Array.isArray(pageData?.data)
+            ? pageData.data
+            : Array.isArray(pageData)
+              ? pageData
+              : []
+          rows.push(...pageRows)
+          lastPage = Number(pageData?.last_page) || 1
+          page += 1
+        } while (page <= lastPage)
+
+        if (isCurrent) setSalesOrders(rows.map(mapBackendSalesOrder))
+      } catch (error) {
+        if (error?.name !== 'AbortError' && isCurrent) {
+          setSalesOrders([])
+          setSalesSyncError(error?.message || 'Data penjualan gagal dimuat dari database.')
+        }
+      } finally {
+        if (isCurrent) setSalesLoading(false)
+      }
     }
-  }, [])
+
+    loadSalesOrders()
+    window.addEventListener('kiky-sales-orders-updated', loadSalesOrders)
+    return () => {
+      isCurrent = false
+      requestController?.abort()
+      window.removeEventListener('kiky-sales-orders-updated', loadSalesOrders)
+    }
+  }, [activeMenu, user?.token])
 
   // Metrik Penjualan Riil
   const metrics = useMemo(() => {
@@ -244,6 +369,7 @@ export default function Dashboard({
     const totalBox = salesOrders.reduce((sum, o) => sum + (Number(o.box) || 10), 0)
 
     const rawRevenue = salesOrders.reduce((sum, o) => {
+      if (user?.token) return sum + (Number(o.totalValue) || 0)
       if (typeof o.totalValue === 'number' && o.totalValue > 0) return sum + o.totalValue
       if (typeof o.total === 'string') {
         const parsed = Number(o.total.replace(/[^0-9]/g, ''))
@@ -264,9 +390,10 @@ export default function Dashboard({
       returCount: retur.length,
       totalBox,
       rawRevenue,
-      revenueJuta
+      revenueJuta,
+      targetAchievement: (rawRevenue / 225000000) * 100
     }
-  }, [salesOrders])
+  }, [salesOrders, user?.token])
 
   // Top Sales Performance Leaderboard
   const topSalespeople = useMemo(() => {
@@ -297,7 +424,11 @@ export default function Dashboard({
       else if (desc.includes('kas') || desc.includes('hardcover') || desc.includes('kotak')) map['Buku Kas & Agenda'].box += Number(o.box || 10)
       else map['Buku Tulis Sekolah'].box += Number(o.box || 10)
     })
-    return Object.values(map)
+    const totalBox = Object.values(map).reduce((sum, category) => sum + category.box, 0)
+    return Object.values(map).map((category) => ({
+      ...category,
+      pct: totalBox ? Math.round((category.box / totalBox) * 100) : 0,
+    }))
   }, [salesOrders])
 
   // Filter Data untuk Tabel
@@ -525,6 +656,15 @@ export default function Dashboard({
               </div>
             </div>
 
+            {user?.token && (
+              <p
+                role={salesSyncError ? 'alert' : 'status'}
+                className={`rounded-lg px-3 py-2 text-xs ${salesSyncError ? 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300' : 'text-slate-500 dark:text-slate-400'}`}
+              >
+                {salesSyncError || (salesLoading ? 'Memuat data penjualan dari database…' : `Data penjualan tersinkron dari database (${salesOrders.length} Sales Order).`)}
+              </p>
+            )}
+
             {/* 4 Kartu KPI Utama Operasional */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               {/* Card 1: Nilai Penjualan */}
@@ -544,7 +684,7 @@ export default function Dashboard({
                 <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
                   <span className="text-slate-500 dark:text-slate-400">Target Cabang: Rp 225 Jt</span>
                   <span className="font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
-                    81,9%
+                    {metrics.targetAchievement.toLocaleString('id-ID', { maximumFractionDigits: 1 })}%
                   </span>
                 </div>
               </div>
@@ -831,7 +971,7 @@ export default function Dashboard({
         ) : activeMenu === 'reminder' ? (
           <Reminder />
         ) : activeMenu === 'profile' ? (
-          <ProfilePengguna user={user} />
+          <ProfilePengguna user={user} onUserUpdate={onUserUpdate} />
         ) : activeMenu === 'pengaturan' ? (
           <Pengaturan user={user} onLogout={requestLogout} />
         ) : (
@@ -850,8 +990,8 @@ export default function Dashboard({
               </span>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-14 text-center shadow-xs">
-              <h2 className="text-xl font-bold text-slate-900">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] p-8 sm:p-14 text-center shadow-xs">
+              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
                 {activeMenu === 'rekap insentif' && 'Rekapitulasi Insentif Sales'}
               </h2>
               <p className="mt-2 text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
