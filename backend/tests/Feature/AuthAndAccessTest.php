@@ -78,4 +78,31 @@ class AuthAndAccessTest extends TestCase
                 ],
             ]);
     }
+
+    public function test_all_divisions_can_access_dashboard_without_admin_permission(): void
+    {
+        $divisions = ['admin', 'penjualan', 'gudang', 'operasional'];
+
+        $this->mock(\App\Http\Controllers\Api\DashboardController::class, function ($mock) use ($divisions) {
+            $mock->shouldReceive('index')
+                ->times(count($divisions))
+                ->andReturn(response()->json(['status' => true]));
+        });
+
+        foreach ($divisions as $division) {
+            $user = User::create([
+                'nama_lengkap' => 'User ' . $division,
+                'username' => $division,
+                'email' => $division . '@example.com',
+                'password' => 'password123',
+                'divisi' => $division,
+                'can_access_dashboard' => false,
+            ]);
+
+            $this->actingAs($user)
+                ->getJson('/api/dashboard')
+                ->assertOk()
+                ->assertJsonPath('status', true);
+        }
+    }
 }
