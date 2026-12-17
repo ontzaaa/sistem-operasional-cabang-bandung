@@ -1886,19 +1886,6 @@ export default function PenjualanPage({
                 </button>
               )}
             </div>
-
-            {/* Tombol Cepat Import Excel (Hanya Divisi Penjualan) */}
-            {canEditSales && (
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl hover:bg-emerald-100 transition cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Import File Excel</span>
-              </button>
-            )}
-
             {/* Filter Kalender (Tanggal, Bulan, Tahun) */}
             <CalendarFilterPopover
               selectedDate={selectedDateFilter}
