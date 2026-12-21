@@ -1,7 +1,5 @@
-
 import { useState, useEffect } from 'react'
 import {
-  Info,
   CheckCircle,
   AlertCircle,
   Sun,
@@ -25,18 +23,7 @@ const text = {
   themeDark: 'Tema Gelap (Dark)',
   themeSystem: 'Otomatis (Sistem)',
 
-  notifTitle: 'Notifikasi & Pengingat',
-  notifDesc: 'Atur pembaruan data dan pengingat operasional cabang.',
-  notifOrderTitle: 'Notifikasi Pesanan',
-  notifOrderDesc: 'Pembaruan data penjualan dan status order gudang.',
-  notifOpsTitle: 'Pengingat Operasional',
-  notifOpsDesc: 'Jadwal pengiriman barang, penyiapan pesanan, dan retur.',
-  notifInfo: 'Notifikasi disesuaikan dengan hak akses akun operasional Anda.',
 
-  saveNote: 'Perubahan preferensi dan tema tersimpan di browser ini.',
-  btnCancel: 'Batal',
-  btnSave: 'Simpan Perubahan',
-  logoutNote: 'Keluar dari sesi akun saat ini.',
   btnLogout: 'Keluar Akun',
 
   secTitle: 'Keamanan Akun',
@@ -49,33 +36,6 @@ const text = {
   passBtnChange: 'Ubah Kata Sandi',
   passBtnCancel: 'Batal',
   passBtnSave: 'Simpan'
-}
-
-// Komponen Toggle Switch
-function Toggle({ checked, onChange }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={() => onChange(!checked)}
-      className="inline-flex items-center justify-center p-1 cursor-pointer focus:outline-none"
-    >
-      <span
-        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
-          checked
-            ? 'bg-[#1b2b44] dark:bg-sky-500 border-[#1b2b44] dark:border-sky-500'
-            : 'bg-slate-200 dark:bg-slate-700 border-slate-300 dark:border-slate-600'
-        }`}
-      >
-        <span
-          className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-            checked ? 'translate-x-5' : 'translate-x-1'
-          }`}
-        />
-      </span>
-    </button>
-  )
 }
 
 // Helper untuk menerapkan tema ke seluruh halaman
@@ -131,10 +91,6 @@ export default function Pengaturan({
     )
   }
 
-  // State Notifikasi
-  const [notifOrder, setNotifOrder] = useState(true)
-  const [notifOperasional, setNotifOperasional] = useState(true)
-
   // State Keamanan Akun
   const [showChangePassword, setShowChangePassword] = useState(false)
   const [showLupaSandiModal, setShowLupaSandiModal] = useState(false)
@@ -146,47 +102,8 @@ export default function Pengaturan({
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
 
-  // State Feedback Simpan
-  const [saveSuccess, setSaveSuccess] = useState(false)
-
   // Menggunakan teks Bahasa Indonesia
   const t = text
-
-  // Handler Simpan Perubahan
-  const handleSave = () => {
-    applyThemeToDOM(selectedTema)
-
-    setActiveTema(selectedTema)
-    localStorage.setItem('kiky_theme', selectedTema)
-
-    window.dispatchEvent(
-      new CustomEvent('kiky-theme-changed', {
-        detail: { theme: selectedTema }
-      })
-    )
-
-    setSaveSuccess(true)
-
-    setTimeout(() => {
-      setSaveSuccess(false)
-    }, 3500)
-  }
-
-  // Handler Batalkan Perubahan
-  const handleCancel = () => {
-    setSelectedTema(activeTema)
-    applyThemeToDOM(activeTema)
-
-    localStorage.setItem('kiky_theme', activeTema)
-
-    window.dispatchEvent(
-      new CustomEvent('kiky-theme-changed', {
-        detail: { theme: activeTema }
-      })
-    )
-
-    setSaveSuccess(false)
-  }
 
   // Handler Logout
   const handleLogout = () => {
@@ -223,7 +140,7 @@ export default function Pengaturan({
         {/* Grid Layout Utama */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
 
-          {/* Kolom Kiri: Preferensi dan Notifikasi */}
+          {/* Kolom Kiri: Preferensi */}
           <div className="space-y-6 lg:col-span-2">
 
             {/* Card 1: Preferensi Umum dan Tema */}
@@ -405,118 +322,6 @@ export default function Pengaturan({
                 )}
 
               </div>
-            </div>
-
-            {/* Card 2: Notifikasi dan Reminder */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 sm:p-6 shadow-xs">
-
-              <div className="mb-4">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {t.notifTitle}
-                </h2>
-
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {t.notifDesc}
-                </p>
-              </div>
-
-              <div className="space-y-4">
-
-                {/* Toggle 1: Notifikasi Pesanan */}
-                <div className="flex items-center justify-between gap-4">
-                  <div className="pr-2">
-                    <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                      {t.notifOrderTitle}
-                    </p>
-
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {t.notifOrderDesc}
-                    </p>
-                  </div>
-
-                  <div className="shrink-0">
-                    <Toggle
-                      checked={notifOrder}
-                      onChange={setNotifOrder}
-                    />
-                  </div>
-                </div>
-
-                <div className="border-t border-slate-100 dark:border-slate-800/80" />
-
-                {/* Toggle 2: Pengingat Operasional */}
-                <div className="flex items-center justify-between gap-4">
-                  <div className="pr-2">
-                    <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                      {t.notifOpsTitle}
-                    </p>
-
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {t.notifOpsDesc}
-                    </p>
-                  </div>
-
-                  <div className="shrink-0">
-                    <Toggle
-                      checked={notifOperasional}
-                      onChange={setNotifOperasional}
-                    />
-                  </div>
-                </div>
-
-              </div>
-
-              {/* Informasi Notifikasi */}
-              <div className="mt-5 flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#081524] p-3 text-xs text-slate-600 dark:text-slate-400">
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
-                <span>{t.notifInfo}</span>
-              </div>
-
-            </div>
-
-            {/* Aksi Simpan */}
-            <div className="flex flex-col gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-4 sm:flex-row sm:items-center sm:justify-between shadow-xs">
-
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {saveSuccess ? (
-                  <span className="flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
-                    <CheckCircle className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-
-                    <span>
-                      Mode{' '}
-                      <strong>
-                        {activeTema === 'gelap'
-                          ? 'Gelap'
-                          : activeTema === 'terang'
-                            ? 'Terang'
-                            : 'Sistem'}
-                      </strong>{' '}
-                      &amp; preferensi berhasil diterapkan dan disimpan!
-                    </span>
-                  </span>
-                ) : (
-                  <span>{t.saveNote}</span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCancel}
-                  className="flex-1 sm:flex-none rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer min-h-[38px]"
-                >
-                  {t.btnCancel}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  className="flex-1 sm:flex-none rounded-lg bg-[#1b2b44] dark:bg-sky-600 px-5 py-2 text-xs font-semibold text-white hover:bg-[#111e33] dark:hover:bg-sky-500 transition-colors cursor-pointer min-h-[38px] shadow-xs"
-                >
-                  {t.btnSave}
-                </button>
-              </div>
-
             </div>
 
             {/* Keluar dari Sesi */}
