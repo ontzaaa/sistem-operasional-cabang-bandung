@@ -1,10 +1,12 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useRef } from 'react'
 import Sidebar from '../Sidebar/sidebar'
 import Pengaturan from '../Setting/Pengaturan'
 import ProfilePengguna from '../Profile/Profil pengguna'
 import Reminder from '../Reminder/Reminder'
 import Penjualan from '../Penjualan/penjualan'
 import Pergudangan from '../Gudang/Pergudangan'
+import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache'
+import { fetchAllPages } from '../../utils/apiPagination'
 import {
   Download,
   Plus,
@@ -146,6 +148,8 @@ const defaultSalesOrders = [
   }
 ]
 
+const dashboardDataCache = new Map()
+
 export default function Dashboard({
   user = { name: 'Andi Wijaya', role: 'Operasional Gudang & Penjualan' },
   initialMenu = 'dashboard',
@@ -239,9 +243,18 @@ export default function Dashboard({
     }
   }
 
-  // Akun terautentikasi memulai tanpa data contoh; data akan diambil dari API.
+  const dashboardCacheKey = String(user?.id ?? user?.email ?? user?.username ?? 'authenticated')
+  const dashboardStorageKey = `kiky_dashboard_api_cache_v1_${encodeURIComponent(dashboardCacheKey)}`
+  const cachedDashboardData = useMemo(() => {
+    if (!user?.token) return null
+    return dashboardDataCache.get(dashboardCacheKey) || readPersistentCache(dashboardStorageKey)
+  }, [user?.token, dashboardCacheKey, dashboardStorageKey])
+
+  // Akun terautentikasi menampilkan cache terakhir segera lalu menyegarkan dari API.
   const [salesOrders, setSalesOrders] = useState(() => {
-    if (user?.token) return []
+    if (user?.token) {
+      return Array.isArray(cachedDashboardData?.salesOrders) ? cachedDashboardData.salesOrders : []
+    }
     try {
       const stored = localStorage.getItem('kiky_excel_penjualan')
       if (stored) {
@@ -268,7 +281,14 @@ export default function Dashboard({
     return defaultSalesOrders
   })
   const [salesSyncError, setSalesSyncError] = useState('')
-  const [salesLoading, setSalesLoading] = useState(Boolean(user?.token))
+  const [salesLoading, setSalesLoading] = useState(() => (
+    Boolean(user?.token) && !cachedDashboardData?.salesOrders?.length
+  ))
+  const [salesSyncing, setSalesSyncing] = useState(false)
+  const hasSalesOrdersRef = useRef(salesOrders.length > 0)
+  useEffect(() => {
+    hasSalesOrdersRef.current = salesOrders.length > 0
+  }, [salesOrders.length])
 
   useEffect(() => {
     if (!user?.token) {
@@ -311,43 +331,44 @@ export default function Dashboard({
     const loadSalesOrders = async () => {
       requestController?.abort()
       requestController = new AbortController()
-      setSalesLoading(true)
+      const showInitialLoading = !hasSalesOrdersRef.current
+      setSalesLoading(showInitialLoading)
+      setSalesSyncing(true)
       setSalesSyncError('')
       try {
-        const rows = []
-        let page = 1
-        let lastPage = 1
-        do {
-          const response = await fetch(`/api/sales-orders?per_page=100&page=${page}`, {
-            headers: {
-              Accept: 'application/json',
-              Authorization: `Bearer ${user.token}`,
-            },
-            signal: requestController.signal,
-          })
-          const payload = await response.json().catch(() => ({}))
-          if (!response.ok || !payload?.status) {
-            throw new Error(payload?.message || `Gagal mengambil data penjualan (HTTP ${response.status}).`)
-          }
-          const pageData = payload.data
-          const pageRows = Array.isArray(pageData?.data)
-            ? pageData.data
-            : Array.isArray(pageData)
-              ? pageData
-              : []
-          rows.push(...pageRows)
-          lastPage = Number(pageData?.last_page) || 1
-          page += 1
-        } while (page <= lastPage)
+        const rows = await fetchAllPages('/api/sales-orders', user.token, {
+          signal: requestController.signal,
+          concurrency: 4,
+          onProgress: showInitialLoading
+            ? (partialRows) => {
+                if (isCurrent && !requestController.signal.aborted && partialRows.length > 0) {
+                  setSalesOrders(partialRows.map(mapBackendSalesOrder))
+                  setSalesLoading(false)
+                }
+              }
+            : undefined,
+        })
 
-        if (isCurrent) setSalesOrders(rows.map(mapBackendSalesOrder))
+        if (isCurrent && !requestController.signal.aborted) {
+          const mappedOrders = rows.map(mapBackendSalesOrder)
+          setSalesOrders(mappedOrders)
+          const cacheData = { salesOrders: mappedOrders }
+          dashboardDataCache.set(dashboardCacheKey, cacheData)
+          try {
+            writePersistentCache(dashboardStorageKey, cacheData)
+          } catch (cacheError) {
+            console.error('Gagal menyimpan cache Dashboard:', cacheError)
+          }
+        }
       } catch (error) {
         if (error?.name !== 'AbortError' && isCurrent) {
-          setSalesOrders([])
           setSalesSyncError(error?.message || 'Data penjualan gagal dimuat dari database.')
         }
       } finally {
-        if (isCurrent) setSalesLoading(false)
+        if (isCurrent && !requestController.signal.aborted) {
+          setSalesLoading(false)
+          setSalesSyncing(false)
+        }
       }
     }
 
@@ -358,7 +379,7 @@ export default function Dashboard({
       requestController?.abort()
       window.removeEventListener('kiky-sales-orders-updated', loadSalesOrders)
     }
-  }, [activeMenu, user?.token])
+  }, [activeMenu, user?.token, dashboardCacheKey, dashboardStorageKey])
 
   // Metrik Penjualan Riil
   const metrics = useMemo(() => {
@@ -661,7 +682,7 @@ export default function Dashboard({
                 role={salesSyncError ? 'alert' : 'status'}
                 className={`rounded-lg px-3 py-2 text-xs ${salesSyncError ? 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300' : 'text-slate-500 dark:text-slate-400'}`}
               >
-                {salesSyncError || (salesLoading ? 'Memuat data penjualan dari database…' : `Data penjualan tersinkron dari database (${salesOrders.length} Sales Order).`)}
+                {salesSyncError || (salesLoading ? 'Memuat data penjualan dari database…' : `Data penjualan tersinkron dari database (${salesOrders.length} Sales Order${salesSyncing ? ' · menyegarkan…' : ''}).`)}
               </p>
             )}
 

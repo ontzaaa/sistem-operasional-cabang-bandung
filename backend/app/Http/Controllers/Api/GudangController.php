@@ -139,20 +139,32 @@ class GudangController extends Controller
                 'nullable',
                 'in:Menunggu_Picking,Proses_Picking,Proses_Packing,Siap_Kirim,Diperjalanan,Selesai',
             ],
-            'search'     => ['nullable', 'string', 'max:100'],
-            'start_date' => ['nullable', 'date_format:Y-m-d'],
-            'end_date'   => ['nullable', 'date_format:Y-m-d', 'after_or_equal:start_date'],
-            'per_page'   => ['nullable', 'integer', 'min:1', 'max:100'],
+            'include_cancelled' => ['nullable', 'boolean'],
+            'search'            => ['nullable', 'string', 'max:100'],
+            'start_date'        => ['nullable', 'date_format:Y-m-d'],
+            'end_date'          => ['nullable', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+            'per_page'          => ['nullable', 'integer', 'min:1', 'max:100'],
         ]);
 
-        $query = PengirimanGudang::with([
-            'salesOrder:id,nomor_so,tanggal_so,customer_id,status,grand_total',
-            'salesOrder.customer:id,kode_pelanggan,nama_pelanggan,kota',
-            'salesOrder.detailSalesOrder:id,sales_order_id,barang_id,quantity,satuan,carton,pack',
-            'petugas:id,nama_lengkap',
-        ])->whereHas('salesOrder', fn ($so) =>
-            $so->where('status', '!=', 'Cancelled')
+        $includeCancelled = filter_var(
+            $request->query('include_cancelled', false),
+            FILTER_VALIDATE_BOOLEAN
         );
+
+        $query = PengirimanGudang::with([
+            'salesOrder:id,nomor_so,tanggal_so,customer_id,user_id,status,grand_total,metode_pembayaran,keterangan',
+            'salesOrder.customer:id,kode_pelanggan,nama_pelanggan,kota',
+            'salesOrder.user:id,nama_lengkap',
+            'salesOrder.detailSalesOrder:id,sales_order_id,barang_id,quantity,satuan,carton,pack',
+            'salesOrder.detailSalesOrder.barang:id,kode_barang,nama_barang,lokasi_rak',
+            'petugas:id,nama_lengkap',
+        ]);
+
+        if (!$includeCancelled) {
+            $query->whereHas('salesOrder', fn ($so) =>
+                $so->where('status', '!=', 'Cancelled')
+            );
+        }
 
         if (!empty($validated['status_pengiriman'])) {
             $query->where('status_pengiriman', $validated['status_pengiriman']);
@@ -432,7 +444,8 @@ class GudangController extends Controller
                 'petugas_gudang' => $pengiriman->petugas?->nama_lengkap,
                 'nama_kurir'     => $pengiriman->nama_kurir,
                 'no_polisi'      => $pengiriman->no_polisi,
-                'keterangan'     => $pengiriman->keterangan,
+                'keterangan'     => $pengiriman->keterangan ?? $pengiriman->salesOrder->keterangan,
+                'keterangan_so'  => $pengiriman->salesOrder->keterangan,
                 'waktu_picking'  => $pengiriman->waktu_picking?->format('Y-m-d H:i:s'),
                 'waktu_packing'  => $pengiriman->waktu_packing?->format('Y-m-d H:i:s'),
                 'waktu_kirim'    => $pengiriman->waktu_kirim?->format('Y-m-d H:i:s'),

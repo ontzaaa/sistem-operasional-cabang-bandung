@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   PanelLeft,
   ChevronRight,
@@ -20,7 +20,14 @@ import {
   Boxes
 } from 'lucide-react';
 import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
+import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
+import { fetchAllPages } from '../../utils/apiPagination';
 import { dataBarangSample } from './dataBarangSample';
+import {
+  getWarehouseStatusFromSalesOrder,
+  mapWarehouseStageToSalesStatus,
+  parseSuratJalanNotes,
+} from '../../utils/orderStatusFlow';
 
 const initialOrdersData = [
   {
@@ -104,6 +111,7 @@ const getActionMeta = (stage, backendStatus = null) => {
     Siap_Kirim: { icon: Truck, style: 'primary', nextStage: 'Mulai pengiriman', apiStatus: 'Diperjalanan' },
     Diperjalanan: { icon: Truck, style: 'primary', nextStage: 'Selesaikan pengiriman', apiStatus: 'Selesai' },
     Selesai: { icon: Check, style: 'secondary', nextStage: null, apiStatus: null },
+    Cancelled: { icon: X, style: 'secondary', nextStage: null, apiStatus: null },
   };
   if (backendStatus && backendActions[backendStatus]) return backendActions[backendStatus];
   switch (stage) {
@@ -114,34 +122,16 @@ const getActionMeta = (stage, backendStatus = null) => {
     case 'Siap kirim':
       return { icon: Truck, style: 'primary', nextStage: 'Dikirim' };
     case 'Dikirim':
-      return { icon: Truck, style: 'secondary', nextStage: null };
+      return { icon: Truck, style: 'secondary', nextStage: 'Selesai' };
     case 'Retur':
       return { icon: RotateCcw, style: 'secondary', nextStage: 'Disiapkan' };
+    case 'Selesai':
+      return { icon: Check, style: 'secondary', nextStage: null };
+    case 'Batal':
+      return { icon: X, style: 'secondary', nextStage: null };
     default:
       return { icon: Package, style: 'secondary', nextStage: null };
   }
-};
-
-const fetchWarehousePages = async (url, token, signal) => {
-  const rows = [];
-  let page = 1;
-  let lastPage = 1;
-  do {
-    const separator = url.includes('?') ? '&' : '?';
-    const response = await fetch(url + separator + 'per_page=100&page=' + page, {
-      headers: { Accept: 'application/json', Authorization: 'Bearer ' + token },
-      signal,
-    });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok || !payload.status) {
-      throw new Error(payload.message || 'Gagal memuat data Gudang (HTTP ' + response.status + ').');
-    }
-    const pageData = payload.data;
-    rows.push(...(Array.isArray(pageData && pageData.data) ? pageData.data : Array.isArray(pageData) ? pageData : []));
-    lastPage = Number(pageData && pageData.last_page) || 1;
-    page += 1;
-  } while (page <= lastPage);
-  return rows;
 };
 
 const formatWarehouseDate = (value) => {
@@ -152,21 +142,54 @@ const formatWarehouseDate = (value) => {
     : date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
 };
 
+const extractOrderItems = (details = []) =>
+  details.map((detail) => ({
+    kode_barang: detail?.barang?.kode_barang || detail?.kode_barang || detail?.itemNo || '-',
+    nama_barang: detail?.barang?.nama_barang || detail?.nama_barang || detail?.itemDesc || '-',
+    lokasi_rak: detail?.barang?.lokasi_rak || '-',
+    carton: Number(detail?.carton) || 0,
+    pack: Number(detail?.pack) || 0,
+    quantity: Number(detail?.quantity) || 0,
+    satuan: detail?.satuan || 'pcs',
+  }));
+
 const mapIncomingWarehouseOrder = (order) => {
-  const details = Array.isArray(order.detail_sales_order) ? order.detail_sales_order : [];
-  const box = details.reduce((sum, detail) => sum + (Number(detail.carton) || 0), 0) ||
-    details.reduce((sum, detail) => sum + (Number(detail.quantity) || 0), 0);
+  const details = Array.isArray(order.detail_sales_order)
+    ? order.detail_sales_order
+    : Array.isArray(order.detailSalesOrder)
+      ? order.detailSalesOrder
+      : [];
+  const items = extractOrderItems(details);
+  const totalCarton = items.reduce((sum, detail) => sum + detail.carton, 0);
+  const totalPack = items.reduce((sum, detail) => sum + detail.pack, 0);
+  const totalQty = items.reduce((sum, detail) => sum + detail.quantity, 0);
+  const box = totalCarton || totalQty;
+  const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(order.keterangan, '');
+
   return {
     id: order.nomor_so || 'SO-' + order.id,
     backendSalesOrderId: order.id,
     backendStatus: 'Submitted',
     customer: (order.customer && order.customer.nama_pelanggan) || '-',
+    city: (order.customer && order.customer.kota) || '-',
     salesperson: (order.user && order.user.nama_lengkap) || '-',
+    petugas: '-',
     box,
+    pack: totalPack,
+    quantity: totalQty,
+    items,
+    itemNo: items.map((item) => item.kode_barang).filter((k) => k && k !== '-').join(', '),
+    itemDesc: items.length > 1
+      ? `${items[0].nama_barang} (+${items.length - 1} item)`
+      : (items[0]?.nama_barang || ''),
+    noSuratJalan,
+    isiSuratJalan,
     status: 'Menunggu diterima',
     statusSub: 'Sales Order baru dari Penjualan',
-    progressTitle: '0 / ' + box + ' box diproses',
-    progressSub: 'Periksa order sebelum diterima ke antrean Gudang',
+    progressTitle: noSuratJalan
+      ? `Surat jalan ${noSuratJalan}`
+      : '0 / ' + box + ' box diproses',
+    progressSub: isiSuratJalan || 'Periksa order sebelum diterima ke antrean Gudang',
     scheduleBadge: 'Tanggal order · ' + formatWarehouseDate(order.tanggal_so),
     scheduleType: 'normal',
     actionLabel: 'Terima SO',
@@ -175,61 +198,310 @@ const mapIncomingWarehouseOrder = (order) => {
 };
 
 const mapShipmentWarehouseOrder = (shipment) => {
-  const order = shipment.sales_order || {};
-  const details = Array.isArray(order.detail_sales_order) ? order.detail_sales_order : [];
-  const box = details.reduce((sum, detail) => sum + (Number(detail.carton) || 0), 0) ||
-    details.reduce((sum, detail) => sum + (Number(detail.quantity) || 0), 0);
+  const order = shipment.sales_order || shipment.salesOrder || {};
+  const details = Array.isArray(order.detail_sales_order)
+    ? order.detail_sales_order
+    : Array.isArray(order.detailSalesOrder)
+      ? order.detailSalesOrder
+      : [];
+  const items = extractOrderItems(details);
+  const totalCarton = items.reduce((sum, detail) => sum + detail.carton, 0);
+  const totalPack = items.reduce((sum, detail) => sum + detail.pack, 0);
+  const totalQty = items.reduce((sum, detail) => sum + detail.quantity, 0);
+  const box = totalCarton || totalQty;
+  const isCancelled = order.status === 'Cancelled';
+  const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(
+    order.keterangan,
+    shipment.nomor_surat_jalan
+  );
+
   const labels = {
-    Menunggu_Picking: ['Disiapkan', 'Menunggu picking', 'Menunggu diproses'],
+    Menunggu_Picking: ['Disiapkan', 'Menunggu picking', 'Order dari Penjualan · menunggu diproses'],
     Proses_Picking: ['Disiapkan', 'Picking berlangsung', 'Sedang disiapkan tim Gudang'],
     Proses_Packing: ['Disiapkan', 'Packing berlangsung', 'Picking selesai · proses pengemasan'],
     Siap_Kirim: ['Siap kirim', 'Siap dikirim', 'Pesanan siap dikirim'],
     Diperjalanan: ['Dikirim', 'Dalam pengiriman', 'Pesanan dalam perjalanan'],
-    Selesai: ['Dikirim', 'Terkirim', 'Pesanan selesai dikirim'],
+    Selesai: ['Selesai', 'Selesai', 'Pesanan selesai dikirim'],
   };
-  const statusInfo = labels[shipment.status_pengiriman] || ['Disiapkan', shipment.status_pengiriman || 'Diproses', ''];
-  const action = getActionMeta(statusInfo[0], shipment.status_pengiriman);
+  const statusInfo = isCancelled
+    ? ['Batal', 'Batal', shipment.keterangan || 'Dibatalkan oleh Penjualan']
+    : (labels[shipment.status_pengiriman] || ['Disiapkan', shipment.status_pengiriman || 'Diproses', '']);
+  const backendStatus = isCancelled ? 'Cancelled' : shipment.status_pengiriman;
+  const action = getActionMeta(statusInfo[0], backendStatus);
+  const salesName = (order.user && order.user.nama_lengkap) || '-';
+  const petugasName = (shipment.petugas && shipment.petugas.nama_lengkap) || '-';
+
   return {
     id: order.nomor_so || 'SO-' + (order.id || shipment.id),
     backendId: shipment.id,
     backendSalesOrderId: shipment.sales_order_id || order.id,
-    backendStatus: shipment.status_pengiriman,
+    backendStatus,
     customer: (order.customer && order.customer.nama_pelanggan) || '-',
-    salesperson: (shipment.petugas && shipment.petugas.nama_lengkap) || '-',
+    city: (order.customer && order.customer.kota) || '-',
+    salesperson: salesName !== '-' ? salesName : petugasName,
+    petugas: petugasName,
     box,
+    pack: totalPack,
+    quantity: totalQty,
+    items,
+    itemNo: items.map((item) => item.kode_barang).filter((k) => k && k !== '-').join(', '),
+    itemDesc: items.length > 1
+      ? `${items[0].nama_barang} (+${items.length - 1} item)`
+      : (items[0]?.nama_barang || ''),
+    noSuratJalan,
+    isiSuratJalan,
     status: statusInfo[1],
-    statusSub: statusInfo[1],
-    progressTitle: shipment.nomor_surat_jalan ? 'Surat jalan ' + shipment.nomor_surat_jalan : box + ' box · ' + statusInfo[1],
-    progressSub: statusInfo[2],
+    statusSub: isCancelled ? 'Order dibatalkan di Penjualan' : statusInfo[1],
+    progressTitle: noSuratJalan
+      ? 'Surat jalan ' + noSuratJalan
+      : box + ' box · ' + statusInfo[1],
+    progressSub: isiSuratJalan || statusInfo[2],
     scheduleBadge: 'Tanggal order · ' + formatWarehouseDate(order.tanggal_so),
-    scheduleType: shipment.status_pengiriman === 'Diperjalanan' ? 'today' : 'normal',
+    scheduleType: shipment.status_pengiriman === 'Diperjalanan' && !isCancelled ? 'today' : 'normal',
     actionLabel: action.nextStage || 'Detail',
     stage: statusInfo[0],
   };
 };
 
-const loadWarehouseOrders = async (token, signal) => {
+const mapSalesOrderForWarehouse = (order) => {
+  const shipment = order?.pengiriman_gudang || order?.pengirimanGudang || null;
+  if (shipment?.id) {
+    return mapShipmentWarehouseOrder({
+      ...shipment,
+      sales_order: order,
+    });
+  }
+  if (order?.status === 'Cancelled') {
+    return mapShipmentWarehouseOrder({
+      id: null,
+      sales_order_id: order.id,
+      status_pengiriman: 'Menunggu_Picking',
+      keterangan: 'Dibatalkan oleh Penjualan',
+      sales_order: order,
+    });
+  }
+  return mapIncomingWarehouseOrder(order);
+};
+
+const mapLocalSalesOrderToWarehouse = (order, idx = 0) => {
+  const salesStatus = order?.status || 'Pending';
+  const storedStage = order?.warehouseStage || null;
+  const qty = Number(order?.quantity) || 0;
+  const carton = Number(order?.carton) || Number(order?.box) || (qty ? Math.max(1, Math.round(qty / 10)) : 0);
+  const pack = Number(order?.pack) || 0;
+  const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(
+    order?.keterangan || order?.isiSuratJalan || '',
+    order?.noSuratJalan || ''
+  );
+  const effectiveIsiSuratJalan = order?.isiSuratJalan || isiSuratJalan;
+  const warehouseInfo = getWarehouseStatusFromSalesOrder({
+    status: salesStatus,
+    paymentStatus: order?.paymentStatus,
+  });
+
+  let stage = 'Penerimaan';
+  let status = 'Menunggu diterima';
+  let statusSub = 'SO baru dari penjualan';
+  let scheduleType = 'normal';
+  let progressTitle = `0 / ${carton} box diproses`;
+  let progressSub = effectiveIsiSuratJalan || 'Periksa ketersediaan sebelum diterima';
+
+  if (salesStatus === 'Batal') {
+    stage = 'Batal';
+    status = 'Batal';
+    statusSub = warehouseInfo.detail || 'Order dibatalkan';
+    progressTitle = `${carton} box dibatalkan`;
+    progressSub = effectiveIsiSuratJalan || 'Dibatalkan dari halaman Penjualan';
+  } else if (salesStatus === 'Retur') {
+    stage = 'Retur';
+    status = 'Retur';
+    statusSub = warehouseInfo.detail || 'Menunggu pemeriksaan';
+    scheduleType = 'overdue';
+    progressTitle = `${carton} box retur`;
+    progressSub = effectiveIsiSuratJalan || 'Cek kondisi barang retur';
+  } else if (salesStatus === 'Selesai') {
+    stage = 'Selesai';
+    status = 'Selesai';
+    statusSub = warehouseInfo.detail || 'Selesai dikirim gudang';
+    progressTitle = `${carton} box selesai dikirim`;
+    progressSub = effectiveIsiSuratJalan || 'Order telah selesai';
+  } else if (salesStatus === 'Terkirim (Lunas)' || salesStatus === 'Terkirim (Belum Lunas)') {
+    stage = 'Dikirim';
+    status = salesStatus;
+    statusSub = 'Dalam pengiriman';
+    scheduleType = 'today';
+    progressTitle = noSuratJalan ? `Surat jalan ${noSuratJalan}` : `${carton} box dikirim`;
+    progressSub = effectiveIsiSuratJalan || 'Pesanan dalam perjalanan';
+  } else if (storedStage === 'Disiapkan' || storedStage === 'Siap kirim') {
+    stage = storedStage;
+    status = storedStage;
+    statusSub = storedStage === 'Siap kirim' ? 'Dikemas & diperiksa' : 'Picking berlangsung';
+    progressTitle = storedStage === 'Siap kirim'
+      ? `${carton} / ${carton} box siap`
+      : `0 / ${carton} box siap`;
+    progressSub = effectiveIsiSuratJalan || (storedStage === 'Siap kirim'
+      ? 'Siap dikirim dari gudang'
+      : 'Sedang disiapkan oleh tim gudang');
+  }
+
+  const action = getActionMeta(stage);
+  const rawItems = Array.isArray(order?.details) && order.details.length > 0
+    ? order.details.map((d) => ({
+        kode_barang: d.itemNo || d.kode_barang || '-',
+        nama_barang: d.itemDesc || d.nama_barang || '-',
+        lokasi_rak: d.lokasi_rak || '-',
+        carton: Number(d.carton) || 0,
+        pack: Number(d.pack) || 0,
+        quantity: Number(d.quantity) || 0,
+        satuan: 'pcs',
+      }))
+    : (order?.itemNo || order?.itemDesc
+        ? [{
+            kode_barang: order.itemNo || '-',
+            nama_barang: order.itemDesc || '-',
+            lokasi_rak: '-',
+            carton,
+            pack,
+            quantity: qty,
+            satuan: 'pcs',
+          }]
+        : []);
+
+  return {
+    id: order?.invoice || order?.id || `SO-LOCAL-${idx + 1}`,
+    localKey: order?.invoice || order?.id || '',
+    customer: order?.customer || '-',
+    city: order?.city || '-',
+    salesperson: order?.salesman || order?.salesperson || '-',
+    petugas: '-',
+    box: carton,
+    pack,
+    quantity: qty,
+    items: rawItems,
+    itemNo: order?.itemNo || '',
+    itemDesc: order?.itemDesc || '',
+    noSuratJalan,
+    isiSuratJalan: effectiveIsiSuratJalan,
+    status,
+    statusSub,
+    progressTitle: noSuratJalan && stage !== 'Batal' ? `Surat jalan ${noSuratJalan}` : progressTitle,
+    progressSub,
+    scheduleBadge: `Tanggal order · ${order?.detailDate || order?.date || '-'}`,
+    scheduleType,
+    actionLabel: action.nextStage || 'Detail',
+    stage,
+  };
+};
+
+const readLocalSalesOrdersForWarehouse = () => {
+  try {
+    const raw = localStorage.getItem('kiky_excel_penjualan');
+    if (raw === null) return { hasSyncedData: false, orders: initialOrdersData };
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return { hasSyncedData: false, orders: initialOrdersData };
+    return {
+      hasSyncedData: true,
+      orders: parsed.map((item, idx) => mapLocalSalesOrderToWarehouse(item, idx)),
+    };
+  } catch (error) {
+    console.error('Gagal membaca data Penjualan untuk Gudang:', error);
+    return { hasSyncedData: false, orders: initialOrdersData };
+  }
+};
+
+const warehouseDataCache = new Map();
+
+const loadWarehouseOrders = async (token, signal, onProgress) => {
+  let incomingRows = [];
+  let shipmentRows = [];
+  const emit = () => {
+    if (typeof onProgress === 'function') {
+      onProgress([
+        ...shipmentRows.map(mapShipmentWarehouseOrder),
+        ...incomingRows.map(mapIncomingWarehouseOrder),
+      ]);
+    }
+  };
+
   const [incoming, shipments] = await Promise.all([
-    fetchWarehousePages('/api/gudang/so-masuk', token, signal),
-    fetchWarehousePages('/api/gudang/pengiriman', token, signal),
+    fetchAllPages('/api/gudang/so-masuk', token, {
+      signal,
+      concurrency: 4,
+      onProgress: (rows) => {
+        incomingRows = rows;
+        emit();
+      },
+    }),
+    fetchAllPages('/api/gudang/pengiriman?include_cancelled=1', token, {
+      signal,
+      concurrency: 4,
+      onProgress: (rows) => {
+        shipmentRows = rows;
+        emit();
+      },
+    }),
   ]);
   return [
     ...shipments.map(mapShipmentWarehouseOrder),
     ...incoming.map(mapIncomingWarehouseOrder),
   ];
 };
+
+const loadSalesOrdersReadOnly = async (token, signal, onProgress) => {
+  const salesOrders = await fetchAllPages('/api/sales-orders', token, {
+    signal,
+    concurrency: 4,
+    onProgress: typeof onProgress === 'function'
+      ? (rows) => onProgress(rows.map(mapSalesOrderForWarehouse))
+      : undefined,
+  });
+  return salesOrders.map(mapSalesOrderForWarehouse);
+};
 export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) {
   const division = String(user?.department || user?.division || user?.divisi || '').trim().toLowerCase();
   const usesWarehouseApi = Boolean(user?.token) && ['gudang', 'admin'].includes(division);
+  const usesSalesReadApi = Boolean(user?.token) && !usesWarehouseApi;
+  const usesApi = usesWarehouseApi || usesSalesReadApi;
   const canManageWarehouse = !user?.token || usesWarehouseApi;
+  const warehouseCacheKey = `${division || 'guest'}:${user?.id ?? user?.email ?? user?.username ?? 'authenticated'}`;
+  const warehouseStorageKey = `kiky_warehouse_api_cache_v1_${encodeURIComponent(warehouseCacheKey)}`;
+  const cachedWarehouseData = useMemo(() => {
+    if (!usesApi) return null;
+    return warehouseDataCache.get(warehouseCacheKey) || readPersistentCache(warehouseStorageKey);
+  }, [usesApi, warehouseCacheKey, warehouseStorageKey]);
+
   const [viewMode, setViewMode] = useState('antrean');
   const [activeTab, setActiveTab] = useState('Semua');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortAsc, setSortAsc] = useState(true);
 
-  const [orders, setOrders] = useState(() => (usesWarehouseApi ? [] : initialOrdersData));
-  const [warehouseLoading, setWarehouseLoading] = useState(usesWarehouseApi);
+  const [orders, setOrders] = useState(() => (
+    usesApi
+      ? (Array.isArray(cachedWarehouseData?.orders) ? cachedWarehouseData.orders : [])
+      : readLocalSalesOrdersForWarehouse().orders
+  ));
+  const [isSyncedFromLocalSales, setIsSyncedFromLocalSales] = useState(() => (
+    !usesApi && readLocalSalesOrdersForWarehouse().hasSyncedData
+  ));
+  const [warehouseLoading, setWarehouseLoading] = useState(() => (
+    usesApi && !cachedWarehouseData?.orders?.length
+  ));
+  const [warehouseSyncing, setWarehouseSyncing] = useState(false);
   const [warehouseError, setWarehouseError] = useState('');
+  const hasOrdersRef = useRef(orders.length > 0);
+  useEffect(() => {
+    hasOrdersRef.current = orders.length > 0;
+  }, [orders.length]);
+
+  const persistWarehouseCache = useCallback((nextOrders) => {
+    const data = { orders: nextOrders };
+    warehouseDataCache.set(warehouseCacheKey, data);
+    try {
+      writePersistentCache(warehouseStorageKey, data);
+    } catch (error) {
+      console.error('Gagal menyimpan cache Gudang:', error);
+    }
+  }, [warehouseCacheKey, warehouseStorageKey]);
   const [processingOrderId, setProcessingOrderId] = useState(null);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [showPickingModal, setShowPickingModal] = useState(false);
@@ -371,6 +643,8 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
         }
         const nextOrders = await loadWarehouseOrders(user.token);
         setOrders(nextOrders);
+        persistWarehouseCache(nextOrders);
+        window.dispatchEvent(new CustomEvent('kiky-warehouse-updated', { detail: { source: 'gudang' } }));
         setSelectedOrder(null);
         showToast('success', payload.message || 'Order ' + order.id + ' berhasil diperbarui.');
       } catch (error) {
@@ -381,74 +655,165 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
       return;
     }
 
-    setOrders((prev) =>
-      prev.map((ord) => {
-        if (ord.id !== orderId) return ord;
-        const meta = getActionMeta(ord.stage);
-        if (!meta.nextStage) return ord;
+    const targetOrder = orders.find((ord) => ord.id === orderId);
+    const targetMeta = targetOrder ? getActionMeta(targetOrder.stage) : null;
+    if (!targetMeta?.nextStage) return;
 
-        if (meta.nextStage === 'Disiapkan') {
-          return {
-            ...ord,
-            stage: 'Disiapkan',
-            status: 'Disiapkan',
-            statusSub: 'Picking berlangsung',
-            progressTitle: `0 / ${ord.box} box siap`,
-            progressSub: 'Sedang disiapkan oleh tim gudang',
-            scheduleType: ord.scheduleType === 'overdue' ? 'warning' : ord.scheduleType,
-            actionLabel: 'Lanjut siapkan'
-          };
+    const updatedOrders = orders.map((ord) => {
+      if (ord.id !== orderId) return ord;
+      const meta = getActionMeta(ord.stage);
+      if (!meta.nextStage) return ord;
+
+      if (meta.nextStage === 'Disiapkan') {
+        return {
+          ...ord,
+          stage: 'Disiapkan',
+          status: 'Disiapkan',
+          statusSub: 'Picking berlangsung',
+          progressTitle: ord.noSuratJalan ? `Surat jalan ${ord.noSuratJalan}` : `0 / ${ord.box} box siap`,
+          progressSub: ord.isiSuratJalan || 'Sedang disiapkan oleh tim gudang',
+          scheduleType: ord.scheduleType === 'overdue' ? 'warning' : ord.scheduleType,
+          actionLabel: 'Siap kirim',
+        };
+      }
+      if (meta.nextStage === 'Siap kirim') {
+        return {
+          ...ord,
+          stage: 'Siap kirim',
+          status: 'Siap kirim',
+          statusSub: 'Dikemas & diperiksa',
+          progressTitle: ord.noSuratJalan ? `Surat jalan ${ord.noSuratJalan}` : `${ord.box} / ${ord.box} box siap`,
+          progressSub: ord.isiSuratJalan || 'Siap dikirim dari gudang',
+          actionLabel: 'Dikirim',
+        };
+      }
+      if (meta.nextStage === 'Dikirim') {
+        return {
+          ...ord,
+          stage: 'Dikirim',
+          status: 'Dikirim',
+          statusSub: 'Dalam perjalanan',
+          progressTitle: ord.noSuratJalan ? `Surat jalan ${ord.noSuratJalan}` : `${ord.box} box dikirim · Baru saja`,
+          progressSub: ord.isiSuratJalan || `SJ-${ord.id.replace('SO-', '')} · Armada Cabang Bandung`,
+          scheduleType: 'today',
+          actionLabel: 'Selesai',
+        };
+      }
+      if (meta.nextStage === 'Selesai') {
+        return {
+          ...ord,
+          stage: 'Selesai',
+          status: 'Selesai',
+          statusSub: 'Pengiriman selesai',
+          progressTitle: ord.noSuratJalan ? `Surat jalan ${ord.noSuratJalan}` : `${ord.box} box selesai dikirim`,
+          progressSub: ord.isiSuratJalan || 'Order telah selesai',
+          scheduleType: 'normal',
+          actionLabel: 'Detail',
+        };
+      }
+      return ord;
+    });
+    setOrders(updatedOrders);
+
+    if (isSyncedFromLocalSales) {
+      try {
+        const raw = localStorage.getItem('kiky_excel_penjualan');
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) {
+          const syncedBack = parsed.map((item) => {
+            const key = item.invoice || item.id;
+            if (key !== orderId) return item;
+            const nextStatus = mapWarehouseStageToSalesStatus(
+              targetMeta.nextStage === 'Dikirim' ? 'Sedang Dikirim' : targetMeta.nextStage,
+              item.paymentStatus
+            );
+            return {
+              ...item,
+              warehouseStage: targetMeta.nextStage,
+              status: targetMeta.nextStage === 'Disiapkan' || targetMeta.nextStage === 'Siap kirim'
+                ? 'Pending'
+                : nextStatus,
+            };
+          });
+          localStorage.setItem('kiky_excel_penjualan', JSON.stringify(syncedBack));
+          window.dispatchEvent(new CustomEvent('kiky-excel-imported', { detail: syncedBack }));
         }
-        if (meta.nextStage === 'Siap kirim') {
-          return {
-            ...ord,
-            stage: 'Siap kirim',
-            status: 'Siap kirim',
-            statusSub: 'Dikemas & diperiksa',
-            progressTitle: `${ord.box} / ${ord.box} box siap`,
-            progressSub: 'Siap dibuatkan surat jalan',
-            actionLabel: 'Proses kirim'
-          };
-        }
-        if (meta.nextStage === 'Dikirim') {
-          return {
-            ...ord,
-            stage: 'Dikirim',
-            status: 'Dikirim',
-            statusSub: 'Dalam perjalanan',
-            progressTitle: `${ord.box} box dikirim · Baru saja`,
-            progressSub: `SJ-${ord.id.replace('SO-', '')} · Armada Cabang Bandung`,
-            scheduleType: 'today',
-            actionLabel: 'Lacak kiriman'
-          };
-        }
-        return ord;
-      })
-    );
+      } catch (err) {
+        console.error('Gagal menyinkronkan status ke Penjualan:', err);
+      }
+    }
+
     showToast('success', `Status order ${orderId} diperbarui.`);
     setSelectedOrder(null);
   };
 
   useEffect(() => {
-    if (!usesWarehouseApi) return undefined;
-    const controller = new AbortController();
-    setWarehouseLoading(true);
-    setWarehouseError('');
-    loadWarehouseOrders(user.token, controller.signal)
-      .then((loadedOrders) => {
-        if (!controller.signal.aborted) setOrders(loadedOrders);
-      })
-      .catch((error) => {
-        if (error.name !== 'AbortError') {
-          setWarehouseError(error.message || 'Data Gudang gagal dimuat dari database.');
-          setOrders([]);
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setWarehouseLoading(false);
-      });
-    return () => controller.abort();
-  }, [usesWarehouseApi, user.token]);
+    if (!usesApi) {
+      const syncFromLocalSales = () => {
+        const result = readLocalSalesOrdersForWarehouse();
+        setOrders(result.orders);
+        setIsSyncedFromLocalSales(result.hasSyncedData);
+      };
+      syncFromLocalSales();
+      window.addEventListener('kiky-excel-imported', syncFromLocalSales);
+      window.addEventListener('kiky-sales-orders-updated', syncFromLocalSales);
+      window.addEventListener('storage', syncFromLocalSales);
+      return () => {
+        window.removeEventListener('kiky-excel-imported', syncFromLocalSales);
+        window.removeEventListener('kiky-sales-orders-updated', syncFromLocalSales);
+        window.removeEventListener('storage', syncFromLocalSales);
+      };
+    }
+
+    let controller;
+    let isCurrent = true;
+    const loadData = (event) => {
+      if (event?.detail?.source === 'gudang') return;
+      controller?.abort();
+      controller = new AbortController();
+      const showInitialLoading = !hasOrdersRef.current;
+      setWarehouseLoading(showInitialLoading);
+      setWarehouseSyncing(true);
+      setWarehouseError('');
+      const loader = usesWarehouseApi ? loadWarehouseOrders : loadSalesOrdersReadOnly;
+      const onProgress = showInitialLoading
+        ? (partialOrders) => {
+            if (isCurrent && !controller.signal.aborted && partialOrders.length > 0) {
+              setOrders(partialOrders);
+              setWarehouseLoading(false);
+            }
+          }
+        : undefined;
+      loader(user.token, controller.signal, onProgress)
+        .then((loadedOrders) => {
+          if (isCurrent && !controller.signal.aborted) {
+            setOrders(loadedOrders);
+            persistWarehouseCache(loadedOrders);
+          }
+        })
+        .catch((error) => {
+          if (error.name !== 'AbortError' && isCurrent) {
+            setWarehouseError(error.message || 'Data Gudang gagal dimuat dari database.');
+          }
+        })
+        .finally(() => {
+          if (isCurrent && !controller.signal.aborted) {
+            setWarehouseLoading(false);
+            setWarehouseSyncing(false);
+          }
+        });
+    };
+
+    loadData();
+    window.addEventListener('kiky-sales-orders-updated', loadData);
+    window.addEventListener('kiky-warehouse-updated', loadData);
+    return () => {
+      isCurrent = false;
+      controller?.abort();
+      window.removeEventListener('kiky-sales-orders-updated', loadData);
+      window.removeEventListener('kiky-warehouse-updated', loadData);
+    };
+  }, [usesApi, usesWarehouseApi, user.token, persistWarehouseCache]);
 
   const handleExportRekap = () => {
     try {
@@ -456,9 +821,15 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
         const exportRows = filteredOrders.map((o) => ({
           'No. SO': o.id,
           Pelanggan: o.customer,
+          Kota: o.city || '-',
           Salesperson: o.salesperson,
+          'Petugas Gudang': o.petugas || '-',
           'Jumlah Box': o.box,
+          Pack: o.pack || 0,
+          'Quantity (PCS)': o.quantity || 0,
           'Status Gudang': o.status,
+          'No. Surat Jalan': o.noSuratJalan || '-',
+          'Isi Surat Jalan': o.isiSuratJalan || '-',
           Progres: o.progressTitle,
           Jadwal: o.scheduleBadge
         }));
@@ -480,20 +851,24 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
   };
 
   const stats = useMemo(() => {
+    const activeOrders = orders.filter((o) => o.stage !== 'Batal');
+    const batalCount = orders.filter((o) => o.stage === 'Batal').length;
     const totalOrders = orders.length;
-    const totalBox = orders.reduce((acc, o) => acc + o.box, 0);
-    const returBox = orders.filter((o) => o.stage === 'Retur').reduce((acc, o) => acc + o.box, 0);
+    const totalBox = activeOrders.reduce((acc, o) => acc + o.box, 0);
+    const returBox = activeOrders.filter((o) => o.stage === 'Retur').reduce((acc, o) => acc + o.box, 0);
     const regularBox = totalBox - returBox;
 
     const queueStages = ['Penerimaan', 'Disiapkan', 'Siap kirim'];
-    const queueOrders = orders.filter((o) => queueStages.includes(o.stage));
+    const queueOrders = activeOrders.filter((o) => queueStages.includes(o.stage));
     const queueBox = queueOrders.reduce((acc, o) => acc + o.box, 0);
 
-    const shippingOrders = orders.filter((o) => o.stage === 'Dikirim');
+    const shippingOrders = activeOrders.filter((o) => o.stage === 'Dikirim');
     const shippingBox = shippingOrders.reduce((acc, o) => acc + o.box, 0);
 
     return {
       totalOrders,
+      activeCount: activeOrders.length,
+      batalCount,
       totalBox,
       returBox,
       regularBox,
@@ -507,7 +882,9 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
         Disiapkan: orders.filter((o) => o.stage === 'Disiapkan').length,
         'Siap kirim': orders.filter((o) => o.stage === 'Siap kirim').length,
         Dikirim: orders.filter((o) => o.stage === 'Dikirim').length,
-        Retur: orders.filter((o) => o.stage === 'Retur').length
+        Selesai: orders.filter((o) => o.stage === 'Selesai').length,
+        Retur: orders.filter((o) => o.stage === 'Retur').length,
+        Batal: batalCount
       }
     };
   }, [orders]);
@@ -521,7 +898,13 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
         viewMode === 'barang' ||
         item.id.toLowerCase().includes(q) ||
         item.customer.toLowerCase().includes(q) ||
+        (item.city || '').toLowerCase().includes(q) ||
         item.salesperson.toLowerCase().includes(q) ||
+        (item.petugas || '').toLowerCase().includes(q) ||
+        (item.itemNo || '').toLowerCase().includes(q) ||
+        (item.itemDesc || '').toLowerCase().includes(q) ||
+        (item.noSuratJalan || '').toLowerCase().includes(q) ||
+        (item.isiSuratJalan || '').toLowerCase().includes(q) ||
         item.status.toLowerCase().includes(q);
       return matchesTab && matchesSearch;
     });
@@ -668,9 +1051,15 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
           </div>
         )}
 
-        {usesWarehouseApi && (
+        {(usesApi || isSyncedFromLocalSales) && (
           <p role={warehouseError ? 'alert' : 'status'} className={'mb-4 rounded-lg border px-4 py-3 text-xs ' + (warehouseError ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-[#0b1b2d] dark:text-slate-300')}>
-            {warehouseError || (warehouseLoading ? 'Memuat antrean Gudang dari database…' : 'Data tersinkron dari database (' + orders.length + ' order).')}
+            {warehouseError || (warehouseLoading
+              ? 'Memuat data Penjualan & antrean Gudang dari database…'
+              : usesWarehouseApi
+                ? 'Data tersinkron dari database Penjualan (' + orders.length + ' order' + (warehouseSyncing ? ' · menyegarkan…' : '') + ').'
+                : usesSalesReadApi
+                  ? 'Data Penjualan tersinkron dari database (' + orders.length + ' order · mode lihat saja' + (warehouseSyncing ? ' · menyegarkan…' : '') + ').'
+                  : 'Data tersinkron dengan halaman Penjualan (' + orders.length + ' order).')}
           </p>
         )}
 
@@ -679,9 +1068,11 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
           <div className="bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-800 rounded-lg p-4">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Sales Order</p>
             <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-              {stats.totalOrders} <span className="text-xs font-normal text-slate-400">order</span>
+              {stats.activeCount} <span className="text-xs font-normal text-slate-400">order</span>
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">Order aktif di gudang</p>
+            <p className="text-[11px] text-slate-400 mt-1">
+              {stats.batalCount > 0 ? `${stats.batalCount} order dibatalkan` : 'Order aktif dari penjualan'}
+            </p>
           </div>
 
           <div className="bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-800 rounded-lg p-4">
@@ -814,7 +1205,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
 
             {viewMode === 'antrean' && (
               <div className="flex items-center gap-1.5 overflow-x-auto text-xs">
-                {['Semua', 'Penerimaan', 'Disiapkan', 'Siap kirim', 'Dikirim', 'Retur'].map((tab) => {
+                {['Semua', 'Penerimaan', 'Disiapkan', 'Siap kirim', 'Dikirim', 'Selesai', 'Retur', 'Batal'].map((tab) => {
                   const isActive = activeTab === tab;
                   return (
                     <button
@@ -826,7 +1217,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                         : 'bg-slate-100 dark:bg-[#081524] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                         }`}
                     >
-                      {tab} ({stats.stageCounts[tab]})
+                      {tab} ({stats.stageCounts[tab] ?? 0})
                     </button>
                   );
                 })}
@@ -849,21 +1240,29 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                   {filteredOrders.length > 0 ? (
-                    filteredOrders.map((ord) => {
+                    filteredOrders.map((ord, idx) => {
                       const actionMeta = getActionMeta(ord.stage, ord.backendStatus);
                       const ActionIcon = actionMeta.icon;
 
                       const badgeStyles = {
                         'Siap kirim': 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+                        Selesai: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+                        'Terkirim (Lunas)': 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+                        'Terkirim (Belum Lunas)': 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800',
                         Disiapkan: 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+                        'Menunggu picking': 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+                        'Picking berlangsung': 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+                        'Packing berlangsung': 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800',
                         Retur: 'bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800',
+                        Batal: 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
                         Dikirim: 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+                        'Dalam pengiriman': 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
                         'Menunggu diterima': 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                       };
 
                       return (
                         <tr
-                          key={ord.id}
+                          key={`${ord.id}-${ord.backendId || ord.backendSalesOrderId || idx}`}
                           className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition"
                         >
                           <td className="py-3.5 px-4 sm:px-5">
@@ -875,11 +1274,24 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                             </div>
                             <div className="text-[11px] text-slate-400 mt-0.5">
                               Sales: {ord.salesperson}
+                              {ord.city && ord.city !== '-' ? ` · ${ord.city}` : ''}
+                              {ord.petugas && ord.petugas !== '-' && ord.petugas !== ord.salesperson
+                                ? ` · Gudang: ${ord.petugas}`
+                                : ''}
                             </div>
                           </td>
 
                           <td className="py-3.5 px-4 whitespace-nowrap font-semibold text-slate-900 dark:text-white">
-                            {ord.box} <span className="font-normal text-slate-400">box</span>
+                            <div>
+                              {ord.box} <span className="font-normal text-slate-400">box</span>
+                            </div>
+                            {(ord.quantity > 0 || ord.pack > 0) && (
+                              <div className="text-[11px] font-normal text-slate-400 mt-0.5">
+                                {ord.pack > 0 ? `${ord.pack.toLocaleString('id-ID')} pack` : ''}
+                                {ord.pack > 0 && ord.quantity > 0 ? ' · ' : ''}
+                                {ord.quantity > 0 ? `${ord.quantity.toLocaleString('id-ID')} pcs` : ''}
+                              </div>
+                            )}
                           </td>
 
                           <td className="py-3.5 px-4">
@@ -896,6 +1308,11 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                             <div className="font-medium text-slate-800 dark:text-slate-200">
                               {ord.progressTitle}
                             </div>
+                            {ord.itemDesc && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate max-w-[240px]">
+                                {ord.itemDesc}
+                              </div>
+                            )}
                             <div
                               className={`text-[11px] mt-0.5 ${ord.scheduleType === 'overdue'
                                 ? 'text-rose-600 dark:text-rose-400 font-semibold'
@@ -1088,7 +1505,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
               </button>
             </div>
 
-            <div className="p-4 sm:p-5 space-y-3 text-xs">
+            <div className="p-4 sm:p-5 space-y-3 text-xs max-h-[60vh] overflow-y-auto">
               <div className="grid grid-cols-2 gap-3 rounded-md bg-slate-50 dark:bg-[#081524] p-3.5 border border-slate-100 dark:border-slate-800">
                 <div>
                   <p className="text-slate-400">Salesperson</p>
@@ -1096,7 +1513,11 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 </div>
                 <div>
                   <p className="text-slate-400">Volume</p>
-                  <p className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5">{selectedOrder.box} box</p>
+                  <p className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5">
+                    {selectedOrder.box} box
+                    {selectedOrder.pack > 0 ? ` · ${selectedOrder.pack.toLocaleString('id-ID')} pack` : ''}
+                    {selectedOrder.quantity > 0 ? ` · ${selectedOrder.quantity.toLocaleString('id-ID')} pcs` : ''}
+                  </p>
                 </div>
                 <div>
                   <p className="text-slate-400">Status</p>
@@ -1106,7 +1527,59 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                   <p className="text-slate-400">Jadwal</p>
                   <p className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5">{selectedOrder.scheduleBadge}</p>
                 </div>
+                {selectedOrder.city && selectedOrder.city !== '-' && (
+                  <div>
+                    <p className="text-slate-400">Kota</p>
+                    <p className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5">{selectedOrder.city}</p>
+                  </div>
+                )}
+                {selectedOrder.petugas && selectedOrder.petugas !== '-' && (
+                  <div>
+                    <p className="text-slate-400">Petugas Gudang</p>
+                    <p className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5">{selectedOrder.petugas}</p>
+                  </div>
+                )}
               </div>
+
+              {(selectedOrder.noSuratJalan || selectedOrder.isiSuratJalan) && (
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase">Surat Jalan</p>
+                  {selectedOrder.noSuratJalan && (
+                    <p className="font-mono font-semibold text-slate-800 dark:text-slate-100 mt-1">
+                      {selectedOrder.noSuratJalan}
+                    </p>
+                  )}
+                  {selectedOrder.isiSuratJalan && (
+                    <p className="text-slate-600 dark:text-slate-300 mt-1 whitespace-pre-line break-words">
+                      {selectedOrder.isiSuratJalan}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {Array.isArray(selectedOrder.items) && selectedOrder.items.length > 0 && (
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3.5">
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase mb-2">
+                    Daftar Barang ({selectedOrder.items.length})
+                  </p>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {selectedOrder.items.map((item, idx) => (
+                      <div key={`${item.kode_barang}-${idx}`} className="py-1.5 flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-semibold text-slate-800 dark:text-slate-100">{item.nama_barang}</p>
+                          <p className="text-[11px] text-slate-400 font-mono">
+                            {item.kode_barang}
+                            {item.lokasi_rak && item.lokasi_rak !== '-' ? ` · Rak ${item.lokasi_rak}` : ''}
+                          </p>
+                        </div>
+                        <span className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {item.carton > 0 ? `${item.carton} box` : `${item.quantity} ${item.satuan || 'pcs'}`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3.5">
                 <p className="font-semibold text-slate-800 dark:text-slate-200">{selectedOrder.progressTitle}</p>
@@ -1161,16 +1634,23 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
               </button>
             </div>
             <div className="p-4 sm:p-5 max-h-[55vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-              {orders.map((o) => (
-                <div key={o.id} className="py-2.5 flex items-center justify-between gap-3">
-                  <div>
-                    <span className="font-mono font-bold text-slate-900 dark:text-white">{o.id}</span>
-                    <span className="text-slate-600 dark:text-slate-300 ml-2">{o.customer}</span>
-                    <p className="text-[11px] text-slate-400">{o.status} · {o.progressTitle}</p>
+              {orders.filter((o) => o.stage !== 'Batal').length > 0 ? (
+                orders.filter((o) => o.stage !== 'Batal').map((o, idx) => (
+                  <div key={`${o.id}-pick-${idx}`} className="py-2.5 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">{o.id}</span>
+                      <span className="text-slate-600 dark:text-slate-300 ml-2">{o.customer}</span>
+                      <p className="text-[11px] text-slate-400">
+                        {o.status} · {o.progressTitle}
+                        {o.itemDesc ? ` · ${o.itemDesc}` : ''}
+                      </p>
+                    </div>
+                    <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">{o.box} box</span>
                   </div>
-                  <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">{o.box} box</span>
-                </div>
-              ))}
+                ))
+              ) : (
+                <p className="py-6 text-center text-slate-400">Tidak ada order aktif untuk picking list.</p>
+              )}
             </div>
             <div className="p-4 bg-slate-50 dark:bg-[#081524] border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
               <button

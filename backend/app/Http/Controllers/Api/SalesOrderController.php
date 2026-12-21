@@ -7,6 +7,7 @@ use App\Models\Barang;
 use App\Models\SalesOrder;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -34,41 +35,189 @@ class SalesOrderController extends Controller
             'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
         ]);
 
-        $query = SalesOrder::with([
-            'customer:id,kode_pelanggan,nama_pelanggan',
-            'user:id,nama_lengkap',
-            'detailSalesOrder.barang:id,kode_barang,nama_barang',
-            'pengirimanGudang:id,sales_order_id,status_pengiriman',
-        ]);
+        $perPage = (int) ($validated['per_page'] ?? 10);
+        $page    = max(1, (int) $request->query('page', 1));
+        $offset  = ($page - 1) * $perPage;
+
+        $baseQuery = DB::table('sales_orders as so')
+            ->leftJoin('customers as c', 'c.id', '=', 'so.customer_id')
+            ->leftJoin('users as u', 'u.id', '=', 'so.user_id')
+            ->leftJoin('pengiriman_gudang as pg', 'pg.sales_order_id', '=', 'so.id')
+            ->leftJoin('users as pu', 'pu.id', '=', 'pg.petugas_id');
 
         // 3. Pencarian: nomor SO atau nama pelanggan
         if (!empty($validated['search'])) {
-            $search = $validated['search'];
-            $query->where(function ($q) use ($search) {
-                $q->where('nomor_so', 'ILIKE', "%{$search}%")
-                    ->orWhereHas('customer', fn ($c) =>
-                        $c->where('nama_pelanggan', 'ILIKE', "%{$search}%")
-                    );
+            $searchLike = '%' . mb_strtolower($validated['search']) . '%';
+            $baseQuery->where(function ($q) use ($searchLike) {
+                $q->whereRaw('LOWER(so.nomor_so) LIKE ?', [$searchLike])
+                    ->orWhereRaw('LOWER(c.nama_pelanggan) LIKE ?', [$searchLike]);
             });
         }
 
         // 3. Filter status
         if (!empty($validated['status'])) {
-            $query->where('status', $validated['status']);
+            $baseQuery->where('so.status', $validated['status']);
         }
 
         // 3. Filter rentang tanggal
         if (!empty($validated['start_date'])) {
-            $query->whereDate('tanggal_so', '>=', $validated['start_date']);
+            $baseQuery->whereDate('so.tanggal_so', '>=', $validated['start_date']);
         }
         if (!empty($validated['end_date'])) {
-            $query->whereDate('tanggal_so', '<=', $validated['end_date']);
+            $baseQuery->whereDate('so.tanggal_so', '<=', $validated['end_date']);
         }
 
-        $salesOrders = $query
-            ->orderByDesc('tanggal_so')
-            ->orderByDesc('id')
-            ->paginate($validated['per_page'] ?? 10);
+        // Query 1: Ambil header SO + relasi + total count dalam satu round-trip DB
+        $rows = (clone $baseQuery)
+            ->select([
+                'so.id',
+                'so.nomor_so',
+                'so.tanggal_so',
+                'so.customer_id',
+                'so.user_id',
+                'so.metode_pembayaran',
+                'so.keterangan',
+                'so.status',
+                'so.subtotal',
+                'so.grand_total',
+                'so.created_at',
+                'so.updated_at',
+                'c.id as c_id',
+                'c.kode_pelanggan as c_kode_pelanggan',
+                'c.nama_pelanggan as c_nama_pelanggan',
+                'c.kota as c_kota',
+                'u.id as u_id',
+                'u.nama_lengkap as u_nama_lengkap',
+                'pg.id as pg_id',
+                'pg.sales_order_id as pg_sales_order_id',
+                'pg.nomor_surat_jalan as pg_nomor_surat_jalan',
+                'pg.status_pengiriman as pg_status_pengiriman',
+                'pg.petugas_id as pg_petugas_id',
+                'pg.nama_kurir as pg_nama_kurir',
+                'pg.no_polisi as pg_no_polisi',
+                'pg.keterangan as pg_keterangan',
+                'pu.id as pu_id',
+                'pu.nama_lengkap as pu_nama_lengkap',
+                DB::raw('COUNT(*) OVER() as _total_count'),
+            ])
+            ->orderByDesc('so.tanggal_so')
+            ->orderByDesc('so.id')
+            ->limit($perPage)
+            ->offset($offset)
+            ->get();
+
+        if ($rows->isNotEmpty()) {
+            $total = (int) $rows->first()->_total_count;
+        } elseif ($page > 1) {
+            $total = (int) (clone $baseQuery)->count();
+        } else {
+            $total = 0;
+        }
+
+        // Query 2: Ambil detail SO + barang sekaligus dalam satu round-trip DB
+        $detailsByOrder = [];
+        if ($rows->isNotEmpty()) {
+            $orderIds = $rows->pluck('id')->all();
+            $detailRows = DB::table('detail_sales_orders as d')
+                ->leftJoin('barang as b', 'b.id', '=', 'd.barang_id')
+                ->whereIn('d.sales_order_id', $orderIds)
+                ->select([
+                    'd.id',
+                    'd.sales_order_id',
+                    'd.barang_id',
+                    'd.quantity',
+                    'd.satuan',
+                    'd.carton',
+                    'd.pack',
+                    'd.harga',
+                    'd.subtotal',
+                    'd.pack_per_carton_snapshot',
+                    'd.isi_per_pack_snapshot',
+                    'd.created_at',
+                    'd.updated_at',
+                    'b.id as b_id',
+                    'b.kode_barang as b_kode_barang',
+                    'b.nama_barang as b_nama_barang',
+                    'b.lokasi_rak as b_lokasi_rak',
+                ])
+                ->orderBy('d.id')
+                ->get();
+
+            foreach ($detailRows as $d) {
+                $detailsByOrder[$d->sales_order_id][] = [
+                    'id'                       => $d->id,
+                    'sales_order_id'           => $d->sales_order_id,
+                    'barang_id'                => $d->barang_id,
+                    'quantity'                 => $d->quantity !== null ? (float) $d->quantity : null,
+                    'satuan'                   => $d->satuan,
+                    'carton'                   => $d->carton !== null ? (float) $d->carton : null,
+                    'pack'                     => $d->pack !== null ? (float) $d->pack : null,
+                    'harga'                    => $d->harga !== null ? (float) $d->harga : null,
+                    'subtotal'                 => $d->subtotal !== null ? (float) $d->subtotal : null,
+                    'pack_per_carton_snapshot' => $d->pack_per_carton_snapshot !== null ? (int) $d->pack_per_carton_snapshot : null,
+                    'isi_per_pack_snapshot'    => $d->isi_per_pack_snapshot !== null ? (int) $d->isi_per_pack_snapshot : null,
+                    'created_at'               => $d->created_at,
+                    'updated_at'               => $d->updated_at,
+                    'barang'                   => $d->b_id !== null ? [
+                        'id'          => $d->b_id,
+                        'kode_barang' => $d->b_kode_barang,
+                        'nama_barang' => $d->b_nama_barang,
+                        'lokasi_rak'  => $d->b_lokasi_rak,
+                    ] : null,
+                ];
+            }
+        }
+
+        $items = $rows->map(fn ($row) => [
+            'id'                 => $row->id,
+            'nomor_so'           => $row->nomor_so,
+            'tanggal_so'         => $row->tanggal_so,
+            'customer_id'        => $row->customer_id,
+            'user_id'            => $row->user_id,
+            'metode_pembayaran'  => $row->metode_pembayaran,
+            'keterangan'         => $row->keterangan,
+            'status'             => $row->status,
+            'subtotal'           => $row->subtotal !== null ? (float) $row->subtotal : 0.0,
+            'grand_total'        => $row->grand_total !== null ? (float) $row->grand_total : 0.0,
+            'created_at'         => $row->created_at,
+            'updated_at'         => $row->updated_at,
+            'customer'           => $row->c_id !== null ? [
+                'id'             => $row->c_id,
+                'kode_pelanggan' => $row->c_kode_pelanggan,
+                'nama_pelanggan' => $row->c_nama_pelanggan,
+                'kota'           => $row->c_kota,
+            ] : null,
+            'user'               => $row->u_id !== null ? [
+                'id'           => $row->u_id,
+                'nama_lengkap' => $row->u_nama_lengkap,
+            ] : null,
+            'detail_sales_order' => $detailsByOrder[$row->id] ?? [],
+            'pengiriman_gudang'  => $row->pg_id !== null ? [
+                'id'                => $row->pg_id,
+                'sales_order_id'    => $row->pg_sales_order_id,
+                'nomor_surat_jalan' => $row->pg_nomor_surat_jalan,
+                'status_pengiriman' => $row->pg_status_pengiriman,
+                'petugas_id'        => $row->pg_petugas_id,
+                'nama_kurir'        => $row->pg_nama_kurir,
+                'no_polisi'         => $row->pg_no_polisi,
+                'keterangan'        => $row->pg_keterangan,
+                'petugas'           => $row->pu_id !== null ? [
+                    'id'           => $row->pu_id,
+                    'nama_lengkap' => $row->pu_nama_lengkap,
+                ] : null,
+            ] : null,
+        ]);
+
+        $salesOrders = new LengthAwarePaginator(
+            $items,
+            $total,
+            $perPage,
+            $page,
+            [
+                'path'  => $request->url(),
+                'query' => $request->query(),
+            ]
+        );
 
         return response()->json([
             'status'  => true,

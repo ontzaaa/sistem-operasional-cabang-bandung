@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
+import { fetchAllPages } from '../../utils/apiPagination';
 import {
   PENJUALAN_STATUSES,
   GUDANG_STAGES,
@@ -230,9 +231,10 @@ function CalendarFilterPopover({
   const datesWithOrders = useMemo(() => {
     const setDates = new Set();
     orders.forEach((o) => {
-      const info = getFormattedDateInfo(o.detailDate);
-      if (o.detailDate) {
-        setDates.add(info.isoDate);
+      if (o.rawDate && /^\d{4}-\d{2}-\d{2}$/.test(o.rawDate)) {
+        setDates.add(o.rawDate);
+      } else if (o.detailDate) {
+        setDates.add(getFormattedDateInfo(o.detailDate).isoDate);
       }
     });
     return setDates;
@@ -532,6 +534,7 @@ const tabs = [
 ];
 
 const salesDataCache = new Map();
+const salesMasterCache = new Map();
 const frontendStatusOverrides = new Map();
 
 export default function PenjualanPage({
@@ -545,10 +548,15 @@ export default function PenjualanPage({
   const authToken = user?.token || '';
   const cacheKey = String(user?.id ?? user?.email ?? user?.username ?? 'authenticated');
   const cacheStorageKey = `kiky_sales_api_cache_v1_${encodeURIComponent(cacheKey)}`;
+  const masterCacheStorageKey = `kiky_sales_master_cache_v1_${encodeURIComponent(cacheKey)}`;
   const cachedData = useMemo(() => {
     if (!authToken) return null;
     return salesDataCache.get(cacheKey) || readPersistentCache(cacheStorageKey);
   }, [authToken, cacheKey, cacheStorageKey]);
+  const cachedMasterData = useMemo(() => {
+    if (!authToken) return null;
+    return salesMasterCache.get(cacheKey) || readPersistentCache(masterCacheStorageKey);
+  }, [authToken, cacheKey, masterCacheStorageKey]);
 
   const [orders, setOrders] = useState(() => {
     if (!authToken) return defaultOrders;
@@ -558,8 +566,15 @@ export default function PenjualanPage({
   const [salesOrdersLoading, setSalesOrdersLoading] = useState(() =>
     Boolean(authToken && !cachedData?.orders?.length && !initialSalesOrders.length)
   );
-  const [masterCustomers, setMasterCustomers] = useState(() => authToken ? cachedData?.customers || [] : []);
-  const [masterBarang, setMasterBarang] = useState(() => authToken ? cachedData?.barang || [] : []);
+  const [masterCustomers, setMasterCustomers] = useState(() => (
+    authToken ? (cachedMasterData?.customers || cachedData?.customers || []) : []
+  ));
+  const [masterBarang, setMasterBarang] = useState(() => (
+    authToken ? (cachedMasterData?.barang || cachedData?.barang || []) : []
+  ));
+  const [masterDataLoaded, setMasterDataLoaded] = useState(() => Boolean(
+    cachedMasterData?.customers?.length && cachedMasterData?.barang?.length
+  ));
   const [activeTab, setActiveTab] = useState('Semua penjualan');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDateFilter, setSelectedDateFilter] = useState('');
@@ -617,18 +632,25 @@ export default function PenjualanPage({
 
   useEffect(() => {
     if (!authToken) return;
-    const data = { orders, customers: masterCustomers, barang: masterBarang };
+    const data = { orders };
     salesDataCache.set(cacheKey, data);
     try {
       writePersistentCache(cacheStorageKey, data);
     } catch (error) {
       console.error('Gagal menyimpan cache Sales Order:', error);
-      setImportNotification({
-        type: 'error',
-        message: 'Data tampil, tetapi cache browser gagal disimpan.',
-      });
     }
-  }, [authToken, cacheKey, cacheStorageKey, orders, masterCustomers, masterBarang]);
+  }, [authToken, cacheKey, cacheStorageKey, orders]);
+
+  useEffect(() => {
+    if (!authToken || (!masterCustomers.length && !masterBarang.length)) return;
+    const data = { customers: masterCustomers, barang: masterBarang };
+    salesMasterCache.set(cacheKey, data);
+    try {
+      writePersistentCache(masterCacheStorageKey, data);
+    } catch (error) {
+      console.error('Gagal menyimpan cache master data:', error);
+    }
+  }, [authToken, cacheKey, masterCacheStorageKey, masterCustomers, masterBarang]);
 
   useEffect(() => {
     if (!authToken || orders.length > 0 || !initialSalesOrders.length) return;
@@ -768,38 +790,12 @@ export default function PenjualanPage({
   // Muat Sales Order & Master Data dari backend jika login API aktif
   const fetchBackendSalesOrders = async (signal) => {
     if (!authToken) return [];
-    const headers = {
-      Accept: 'application/json',
-      Authorization: `Bearer ${authToken}`,
-    };
-    const rows = [];
-    let page = 1;
-    let lastPage = 1;
-
-    do {
-      const soRes = await fetch(`/api/sales-orders?per_page=100&page=${page}`, { headers, signal });
-      const soPayload = await soRes.json().catch(() => ({}));
-      if (!soRes.ok || !soPayload?.status) {
-        throw new Error(soPayload?.message || `Gagal memuat Sales Order (HTTP ${soRes.status}).`);
-      }
-
-      const pageData = soPayload.data;
-      const pageRows = Array.isArray(pageData?.data)
-        ? pageData.data
-        : Array.isArray(pageData)
-          ? pageData
-          : [];
-      rows.push(...pageRows);
-      lastPage = Number(pageData?.last_page) || 1;
-      page += 1;
-    } while (page <= lastPage);
-
     const cachedStatusOverrides = new Map(
       orders
         .filter((order) => order.frontendStatusOnly && order.backendId)
         .map((order) => [String(order.backendId), order.status])
     );
-    const mappedOrders = rows.map((order) => {
+    const mapRows = (rows) => rows.map((order) => {
       const mappedOrder = mapBackendSalesOrder(order, user?.name);
       const orderId = String(mappedOrder.backendId);
       const localStatus = frontendStatusOverrides.get(`${cacheKey}:${orderId}`)
@@ -808,6 +804,22 @@ export default function PenjualanPage({
         ? { ...mappedOrder, status: localStatus, frontendStatusOnly: true }
         : mappedOrder;
     });
+
+    const showInitialProgress = orders.length === 0;
+    const rows = await fetchAllPages('/api/sales-orders', authToken, {
+      signal,
+      concurrency: 4,
+      onProgress: showInitialProgress
+        ? (partialRows) => {
+            if (!signal?.aborted && partialRows.length > 0) {
+              setOrders(mapRows(partialRows));
+              setSalesOrdersLoading(false);
+            }
+          }
+        : undefined,
+    });
+
+    const mappedOrders = mapRows(rows);
     setOrders(mappedOrders);
     setSalesOrdersLoading(false);
     window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
@@ -817,10 +829,6 @@ export default function PenjualanPage({
   useEffect(() => {
     if (!authToken) return;
     const controller = new AbortController();
-    const headers = {
-      Accept: 'application/json',
-      Authorization: `Bearer ${authToken}`,
-    };
 
     fetchBackendSalesOrders(controller.signal).catch((err) => {
       if (err?.name !== 'AbortError') {
@@ -833,30 +841,76 @@ export default function PenjualanPage({
       }
     });
 
+    return () => controller.abort();
+  }, [authToken]);
+
+  // Muat master pelanggan & barang (2000+ item) hanya saat modal Buat/Edit SO dibuka
+  useEffect(() => {
+    if (!authToken || !isCreateModalOpen || masterDataLoaded) return;
+    const controller = new AbortController();
+    const headers = {
+      Accept: 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    };
+
     Promise.all([
       fetch('/api/master/customers', { headers, signal: controller.signal }),
       fetch('/api/master/barang', { headers, signal: controller.signal }),
     ])
       .then(async ([custRes, brgRes]) => {
+        let nextCustomers = masterCustomers;
+        let nextBarang = masterBarang;
         if (custRes.ok) {
           const custPayload = await custRes.json().catch(() => ({}));
           if (custPayload?.status && Array.isArray(custPayload.data)) {
-            setMasterCustomers(custPayload.data);
+            nextCustomers = custPayload.data;
+            setMasterCustomers(nextCustomers);
           }
         }
         if (brgRes.ok) {
           const brgPayload = await brgRes.json().catch(() => ({}));
           if (brgPayload?.status && Array.isArray(brgPayload.data)) {
-            setMasterBarang(brgPayload.data);
+            nextBarang = brgPayload.data;
+            setMasterBarang(nextBarang);
           }
         }
+        if (!editingOrderId && (nextCustomers.length > 0 || nextBarang.length > 0)) {
+          setNewOrderForm((prev) => {
+            const defaultCust = !prev.backendCustomerId ? nextCustomers[0] : null;
+            const defaultBrg = !prev.backendBarangId ? nextBarang[0] : null;
+            if (!defaultCust && !defaultBrg) return prev;
+            const packPerCarton = Number(defaultBrg?.pack_per_carton || 1);
+            const isiPerPack = Number(defaultBrg?.isi_per_pack || 1);
+            const cartonVal = 1;
+            const packVal = cartonVal * packPerCarton;
+            return {
+              ...prev,
+              ...(defaultCust ? {
+                backendCustomerId: String(defaultCust.id),
+                customerId: defaultCust.kode_pelanggan,
+                customer: defaultCust.nama_pelanggan,
+                city: defaultCust.kota || 'Bandung',
+              } : {}),
+              ...(defaultBrg ? {
+                backendBarangId: String(defaultBrg.id),
+                itemNo: defaultBrg.kode_barang,
+                itemDesc: defaultBrg.nama_barang,
+                carton: String(cartonVal),
+                pack: String(packVal),
+                quantity: String(packVal * isiPerPack),
+                harga: defaultBrg.harga ? String(defaultBrg.harga) : '',
+              } : {}),
+            };
+          });
+        }
+        setMasterDataLoaded(true);
       })
       .catch((err) => {
         if (err?.name !== 'AbortError') console.error('Gagal memuat master data:', err);
       });
 
     return () => controller.abort();
-  }, [authToken]);
+  }, [authToken, isCreateModalOpen, masterDataLoaded, editingOrderId]);
 
   useEffect(() => {
     if (!authToken) return undefined;
@@ -1592,7 +1646,9 @@ export default function PenjualanPage({
 
       const matchesDate =
         !selectedDateFilter ||
-        getFormattedDateInfo(order.detailDate).isoDate === selectedDateFilter;
+        (order.rawDate && /^\d{4}-\d{2}-\d{2}$/.test(order.rawDate)
+          ? order.rawDate
+          : getFormattedDateInfo(order.detailDate).isoDate) === selectedDateFilter;
 
       const matchesSalesperson =
         salespersonFilter === 'Semua' || order.salesman === salespersonFilter;
