@@ -24,7 +24,7 @@ class BarangImport implements ToCollection, WithHeadingRow, WithEvents
 
     public function headingRow(): int
     {
-        return 4; // Membaca header di baris ke-4 Excel
+        return 5; // Membaca header di baris ke-4 Excel
     }
 
     public function registerEvents(): array
