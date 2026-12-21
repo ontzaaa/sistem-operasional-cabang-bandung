@@ -3,18 +3,15 @@ export const PENJUALAN_STATUSES = [
   'Selesai',
   'Retur',
   'Batal',
-  'Terkirim (Lunas)',
-  'Terkirim (Belum Lunas)',
+  'Terkirim',
 ];
 
 export const GUDANG_STAGES = [
-  'Masih Digudang',
-  'Sedang Dikirim',
+  'Pending',
   'Selesai',
   'Retur',
   'Batal',
-  'Terkirim (Lunas)',
-  'Terkirim (Belum Lunas)',
+  'Terkirim',
 ];
 
 const SHIPMENT_DETAIL_LABELS = {
@@ -68,6 +65,14 @@ export const getWarehouseStatusFromSalesOrder = (order = {}) => {
     };
   }
 
+  if (salesStatus === 'Terkirim') {
+    return {
+      stage: 'Sedang Dikirim',
+      detail: 'Dalam pengiriman',
+      paymentStage: null,
+    };
+  }
+
   if (salesStatus === 'Terkirim (Lunas)' || salesStatus === 'Terkirim (Belum Lunas)') {
     return {
       stage: salesStatus,
@@ -96,8 +101,10 @@ export const getWarehouseStatusFromSalesOrder = (order = {}) => {
  */
 export const mapWarehouseStageToSalesStatus = (gudangStage, paymentStatus = 'Belum_Lunas') => {
   switch (gudangStage) {
+    case 'Dikirim':
+    case 'Terkirim':
     case 'Sedang Dikirim':
-      return paymentStatus === 'Lunas' ? 'Terkirim (Lunas)' : 'Terkirim (Belum Lunas)';
+      return paymentStatus === 'Lunas' ? 'Terkirim (Lunas)' : 'Terkirim';
     case 'Selesai':
     case 'Retur':
     case 'Batal':
@@ -105,6 +112,9 @@ export const mapWarehouseStageToSalesStatus = (gudangStage, paymentStatus = 'Bel
     case 'Terkirim (Belum Lunas)':
       return gudangStage;
     case 'Masih Digudang':
+    case 'Penerimaan':
+    case 'Disiapkan':
+    case 'Siap kirim':
     default:
       return 'Pending';
   }
@@ -120,6 +130,18 @@ export const matchesWarehouseStage = (orderOrInfo, selectedStage) => {
 
   if (stage === selectedStage) return true;
   if (
+    selectedStage === 'Pending' &&
+    ['Pending', 'Masih Digudang', 'Penerimaan', 'Disiapkan', 'Siap kirim'].includes(stage)
+  ) {
+    return true;
+  }
+  if (
+    selectedStage === 'Terkirim' &&
+    ['Terkirim', 'Sedang Dikirim', 'Dikirim', 'Terkirim (Lunas)', 'Terkirim (Belum Lunas)'].includes(stage)
+  ) {
+    return true;
+  }
+  if (
     (selectedStage === 'Terkirim (Lunas)' || selectedStage === 'Terkirim (Belum Lunas)') &&
     paymentStage === selectedStage
   ) {
@@ -127,7 +149,7 @@ export const matchesWarehouseStage = (orderOrInfo, selectedStage) => {
   }
   if (
     selectedStage === 'Sedang Dikirim' &&
-    (stage === 'Terkirim (Lunas)' || stage === 'Terkirim (Belum Lunas)')
+    (stage === 'Terkirim (Lunas)' || stage === 'Terkirim (Belum Lunas)' || stage === 'Terkirim')
   ) {
     return true;
   }

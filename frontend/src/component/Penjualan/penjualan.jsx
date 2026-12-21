@@ -140,6 +140,8 @@ function OrderStatusBadge({ status }) {
   const badgeStyle =
     normalized === 'Selesai' || normalized === 'Terkirim (Lunas)'
       ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+      : normalized === 'Terkirim'
+      ? 'bg-sky-50 text-sky-700 border-sky-200'
       : normalized === 'Retur'
       ? 'bg-purple-50 text-purple-700 border-purple-200'
       : normalized === 'Batal'
@@ -149,6 +151,8 @@ function OrderStatusBadge({ status }) {
   const dotStyle =
     normalized === 'Selesai' || normalized === 'Terkirim (Lunas)'
       ? 'bg-emerald-500'
+      : normalized === 'Terkirim'
+      ? 'bg-sky-500'
       : normalized === 'Retur'
       ? 'bg-purple-500'
       : normalized === 'Batal'
@@ -529,6 +533,7 @@ const tabs = [
   { label: 'Selesai', count: 0 },
   { label: 'Retur', count: 3 },
   { label: 'Batal', count: 1 },
+  { label: 'Terkirim', count: 0 },
   { label: 'Terkirim (Lunas)', count: 0 },
   { label: 'Terkirim (Belum Lunas)', count: 0 },
 ];
@@ -2610,12 +2615,11 @@ export default function PenjualanPage({
                       onChange={(e) => setNewOrderForm({ ...newOrderForm, status: e.target.value })}
                       className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 cursor-pointer"
                     >
-                      <option value="Pending">Pending</option>
-                      <option value="Selesai">Selesai</option>
-                      <option value="Retur">Retur</option>
-                      <option value="Batal">Batal</option>
-                      <option value="Terkirim (Lunas)">Terkirim (Lunas)</option>
-                      <option value="Terkirim (Belum Lunas)">Terkirim (Belum Lunas)</option>
+                      {PENJUALAN_STATUSES.map((statusOption) => (
+                        <option key={statusOption} value={statusOption}>
+                          {statusOption}
+                        </option>
+                      ))}
                     </select>
                     {authToken && !editingOrderId && (
                       <p className="mt-1 text-[10px] text-slate-500">

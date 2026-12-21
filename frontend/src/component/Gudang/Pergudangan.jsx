@@ -24,8 +24,10 @@ import { readPersistentCache, writePersistentCache } from '../../utils/persisten
 import { fetchAllPages } from '../../utils/apiPagination';
 import { dataBarangSample } from './dataBarangSample';
 import {
+  PENJUALAN_STATUSES,
   getWarehouseStatusFromSalesOrder,
   mapWarehouseStageToSalesStatus,
+  matchesWarehouseStage,
   parseSuratJalanNotes,
 } from '../../utils/orderStatusFlow';
 
@@ -325,7 +327,7 @@ const mapLocalSalesOrderToWarehouse = (order, idx = 0) => {
     statusSub = warehouseInfo.detail || 'Selesai dikirim gudang';
     progressTitle = `${carton} box selesai dikirim`;
     progressSub = effectiveIsiSuratJalan || 'Order telah selesai';
-  } else if (salesStatus === 'Terkirim (Lunas)' || salesStatus === 'Terkirim (Belum Lunas)') {
+  } else if (salesStatus === 'Terkirim' || salesStatus === 'Terkirim (Lunas)' || salesStatus === 'Terkirim (Belum Lunas)') {
     stage = 'Dikirim';
     status = salesStatus;
     statusSub = 'Dalam pengiriman';
@@ -472,6 +474,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
 
   const [viewMode, setViewMode] = useState('antrean');
   const [activeTab, setActiveTab] = useState('Semua');
+  const [statusFilter, setStatusFilter] = useState('Semua');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortAsc, setSortAsc] = useState(true);
 
@@ -747,6 +750,59 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
     setSelectedOrder(null);
   };
 
+  const handleLocalStatusSelect = (orderId, nextPenjualanStatus) => {
+    if (!canManageWarehouse || usesApi) return;
+
+    const statusMap = {
+      Pending: { stage: 'Disiapkan', status: 'Disiapkan', statusSub: 'Menunggu diproses gudang', scheduleType: 'normal' },
+      Terkirim: { stage: 'Dikirim', status: 'Terkirim', statusSub: 'Dalam pengiriman', scheduleType: 'today' },
+      Selesai: { stage: 'Selesai', status: 'Selesai', statusSub: 'Pengiriman selesai', scheduleType: 'normal' },
+      Retur: { stage: 'Retur', status: 'Retur', statusSub: 'Menunggu pemeriksaan', scheduleType: 'overdue' },
+      Batal: { stage: 'Batal', status: 'Batal', statusSub: 'Order dibatalkan', scheduleType: 'normal' },
+    };
+    const nextMeta = statusMap[nextPenjualanStatus] || statusMap.Pending;
+    const nextAction = getActionMeta(nextMeta.stage);
+
+    const updatedOrders = orders.map((ord) => (
+      ord.id === orderId
+        ? {
+            ...ord,
+            stage: nextMeta.stage,
+            status: nextMeta.status,
+            statusSub: nextMeta.statusSub,
+            scheduleType: nextMeta.scheduleType,
+            actionLabel: nextAction.nextStage || 'Detail',
+          }
+        : ord
+    ));
+    setOrders(updatedOrders);
+
+    if (isSyncedFromLocalSales) {
+      try {
+        const raw = localStorage.getItem('kiky_excel_penjualan');
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) {
+          const syncedBack = parsed.map((item) => {
+            const key = item.invoice || item.id;
+            if (key !== orderId) return item;
+            return {
+              ...item,
+              warehouseStage: nextMeta.stage,
+              status: nextPenjualanStatus,
+            };
+          });
+          localStorage.setItem('kiky_excel_penjualan', JSON.stringify(syncedBack));
+          window.dispatchEvent(new CustomEvent('kiky-excel-imported', { detail: syncedBack }));
+        }
+      } catch (err) {
+        console.error('Gagal menyinkronkan status ke Penjualan:', err);
+      }
+    }
+
+    showToast('success', `Status order ${orderId} diubah ke ${nextPenjualanStatus}.`);
+    setSelectedOrder(null);
+  };
+
   useEffect(() => {
     if (!usesApi) {
       const syncFromLocalSales = () => {
@@ -892,6 +948,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
   const filteredOrders = useMemo(() => {
     const list = orders.filter((item) => {
       const matchesTab = activeTab === 'Semua' || item.stage === activeTab;
+      const matchesStatusFilter = matchesWarehouseStage(item, statusFilter);
       const q = searchQuery.toLowerCase().trim();
       const matchesSearch =
         !q ||
@@ -906,13 +963,13 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
         (item.noSuratJalan || '').toLowerCase().includes(q) ||
         (item.isiSuratJalan || '').toLowerCase().includes(q) ||
         item.status.toLowerCase().includes(q);
-      return matchesTab && matchesSearch;
+      return matchesTab && matchesStatusFilter && matchesSearch;
     });
 
     return [...list].sort((a, b) =>
       sortAsc ? a.id.localeCompare(b.id) : b.id.localeCompare(a.id)
     );
-  }, [orders, activeTab, searchQuery, viewMode, sortAsc]);
+  }, [orders, activeTab, statusFilter, searchQuery, viewMode, sortAsc]);
 
   const filteredBarang = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
@@ -1177,6 +1234,22 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 )}
               </div>
 
+              {viewMode === 'antrean' && (
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  aria-label="Filter status gudang"
+                  className="px-3 py-2 text-xs bg-slate-50 dark:bg-[#081524] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md focus:outline-none focus:border-[#1b2b44] dark:focus:border-sky-500 cursor-pointer"
+                >
+                  <option value="Semua">Semua status</option>
+                  {PENJUALAN_STATUSES.map((statusOption) => (
+                    <option key={statusOption} value={statusOption}>
+                      {statusOption}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {viewMode === 'barang' && (
                 <div className="flex items-center gap-2">
                   {canManageWarehouse && (
@@ -1256,6 +1329,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                         Retur: 'bg-purple-50 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800',
                         Batal: 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
                         Dikirim: 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+                        Terkirim: 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
                         'Dalam pengiriman': 'bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
                         'Menunggu diterima': 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
                       };
@@ -1585,6 +1659,31 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 <p className="font-semibold text-slate-800 dark:text-slate-200">{selectedOrder.progressTitle}</p>
                 <p className="text-slate-500 dark:text-slate-400 mt-0.5">{selectedOrder.progressSub}</p>
               </div>
+
+              {canManageWarehouse && !usesApi && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                    Status Gudang
+                  </label>
+                  <select
+                    value={
+                      selectedOrder.stage === 'Dikirim'
+                        ? 'Terkirim'
+                        : ['Selesai', 'Retur', 'Batal'].includes(selectedOrder.stage)
+                          ? selectedOrder.stage
+                          : 'Pending'
+                    }
+                    onChange={(e) => handleLocalStatusSelect(selectedOrder.id, e.target.value)}
+                    className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-xs text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    {PENJUALAN_STATUSES.map((statusOption) => (
+                      <option key={statusOption} value={statusOption}>
+                        {statusOption}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="p-4 bg-slate-50 dark:bg-[#081524] border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
