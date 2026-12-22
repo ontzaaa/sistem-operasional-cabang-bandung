@@ -597,6 +597,8 @@ export default function PenjualanPage({
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [editingOrderId, setEditingOrderId] = useState(null);
+  const [detailOrder, setDetailOrder] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState(null);
   const [isSavingCustomer, setIsSavingCustomer] = useState(false);
@@ -811,22 +813,48 @@ export default function PenjualanPage({
     });
 
     const showInitialProgress = orders.length === 0;
-    const rows = await fetchAllPages('/api/sales-orders', authToken, {
-      signal,
-      concurrency: 4,
-      onProgress: showInitialProgress
-        ? (partialRows) => {
-            if (!signal?.aborted && partialRows.length > 0) {
-              setOrders(mapRows(partialRows));
-              setSalesOrdersLoading(false);
+    let rows;
+    if (isWarehouseViewer) {
+      const [incoming, shipments] = await Promise.all([
+        fetchAllPages('/api/gudang/so-masuk', authToken, { signal, concurrency: 4 }),
+        fetchAllPages('/api/gudang/pengiriman?include_cancelled=1', authToken, { signal, concurrency: 4 }),
+      ]);
+      const byOrderId = new Map();
+      shipments.forEach((shipment) => {
+        const so = shipment?.sales_order || shipment?.salesOrder;
+        if (!so?.id) return;
+        byOrderId.set(so.id, { ...so, pengiriman_gudang: shipment });
+      });
+      incoming.forEach((so) => {
+        if (!so?.id || byOrderId.has(so.id)) return;
+        byOrderId.set(so.id, so);
+      });
+      rows = Array.from(byOrderId.values()).sort((a, b) => (b.id || 0) - (a.id || 0));
+    } else {
+      rows = await fetchAllPages('/api/sales-orders', authToken, {
+        signal,
+        concurrency: 4,
+        onProgress: showInitialProgress
+          ? (partialRows) => {
+              if (!signal?.aborted && partialRows.length > 0) {
+                setOrders(mapRows(partialRows));
+                setSalesOrdersLoading(false);
+              }
             }
-          }
-        : undefined,
-    });
+          : undefined,
+      });
+    }
 
     const mappedOrders = mapRows(rows);
     setOrders(mappedOrders);
     setSalesOrdersLoading(false);
+    const cacheData = { orders: mappedOrders };
+    salesDataCache.set(cacheKey, cacheData);
+    try {
+      writePersistentCache(cacheStorageKey, cacheData);
+    } catch (err) {
+      console.error('Gagal menyimpan cache Penjualan:', err);
+    }
     window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
     return mappedOrders;
   };
@@ -1194,6 +1222,29 @@ export default function PenjualanPage({
       status: 'Pending',
     });
     setIsCreateModalOpen(true);
+  };
+
+  const handleOpenDetailModal = async (order) => {
+    setDetailOrder(order);
+    if (!authToken || !order?.backendId || isWarehouseViewer) return;
+    setDetailLoading(true);
+    try {
+      const response = await fetch(`/api/sales-orders/${order.backendId}`, {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (response.ok && payload?.status && payload?.data) {
+        const freshMapped = mapBackendSalesOrder(payload.data, user?.name);
+        setDetailOrder(freshMapped);
+      }
+    } catch (error) {
+      console.error('Gagal memuat detail Sales Order:', error);
+    } finally {
+      setDetailLoading(false);
+    }
   };
 
   const handleOpenEditModal = (order) => {
@@ -2135,7 +2186,14 @@ export default function PenjualanPage({
 
                       {/* Invoice */}
                       <td className="py-3.5 px-3 font-mono text-slate-800 whitespace-nowrap">
-                        {order.invoice}
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDetailModal(order)}
+                          className="font-mono font-semibold text-sky-700 hover:text-sky-900 hover:underline cursor-pointer"
+                          title="Lihat detail Sales Order"
+                        >
+                          {order.invoice}
+                        </button>
                       </td>
 
                       {/* Month */}
@@ -2805,6 +2863,124 @@ export default function PenjualanPage({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DETAIL SALES ORDER (GET /api/sales-orders/{id}) */}
+      {detailOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4"
+          onClick={() => setDetailOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+              <div>
+                <p className="font-mono text-xs font-semibold text-sky-700">{detailOrder.invoice}</p>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">{detailOrder.customer}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailOrder(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs max-h-[65vh] overflow-y-auto">
+              {detailLoading && (
+                <p className="text-[11px] text-slate-400">Menyegarkan detail dari server...</p>
+              )}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-xl bg-slate-50 p-3.5 border border-slate-100">
+                <div>
+                  <p className="text-slate-400">Customer ID</p>
+                  <p className="font-mono font-semibold text-slate-800 mt-0.5">{detailOrder.customerId}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Kota</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">{detailOrder.city || '-'}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Tanggal &amp; Sales</p>
+                  <p className="font-semibold text-slate-800 mt-0.5">{detailOrder.detailDate} · {detailOrder.salesman}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Status</p>
+                  <div className="mt-1">
+                    <OrderStatusBadge status={detailOrder.status} />
+                  </div>
+                </div>
+                <div>
+                  <p className="text-slate-400">No. Surat Jalan</p>
+                  <p className="font-mono font-semibold text-slate-800 mt-0.5">{detailOrder.noSuratJalan || '-'}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Total Nilai</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {detailOrder.salesAmount > 0 ? `Rp ${Number(detailOrder.salesAmount).toLocaleString('id-ID')}` : '-'}
+                  </p>
+                </div>
+              </div>
+
+              {detailOrder.isiSuratJalan && (
+                <div className="rounded-xl border border-slate-200 p-3">
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase">Isi Surat Jalan</p>
+                  <p className="mt-1 text-slate-700 whitespace-pre-line">{detailOrder.isiSuratJalan}</p>
+                </div>
+              )}
+
+              {Array.isArray(detailOrder.details) && detailOrder.details.length > 0 && (
+                <div className="rounded-xl border border-slate-200 overflow-hidden">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-50 text-[11px] font-semibold text-slate-500 border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-3">Kode</th>
+                        <th className="py-2 px-3">Barang</th>
+                        <th className="py-2 px-3 text-right">Qty</th>
+                        <th className="py-2 px-3 text-right">Box</th>
+                        <th className="py-2 px-3 text-right">Pack</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {detailOrder.details.map((d, i) => (
+                        <tr key={`${d.itemNo}-${i}`}>
+                          <td className="py-2 px-3 font-mono">{d.itemNo}</td>
+                          <td className="py-2 px-3 font-medium">{d.itemDesc}</td>
+                          <td className="py-2 px-3 text-right">{Number(d.quantity || 0).toLocaleString('id-ID')}</td>
+                          <td className="py-2 px-3 text-right">{Number(d.carton || 0).toLocaleString('id-ID')}</td>
+                          <td className="py-2 px-3 text-right">{Number(d.pack || 0).toLocaleString('id-ID')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+              {canEditSales && detailOrder.backendStatus === 'Submitted' && detailOrder.details?.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailOrder;
+                    setDetailOrder(null);
+                    handleOpenEditModal(target);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 cursor-pointer"
+                >
+                  Edit Sales Order
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setDetailOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
         </div>
       )}

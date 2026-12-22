@@ -251,6 +251,18 @@ export default function Dashboard({
   }, [user?.token, dashboardCacheKey, dashboardStorageKey])
 
   // Akun terautentikasi menampilkan cache terakhir segera lalu menyegarkan dari API.
+  const division = String(user?.department || user?.division || user?.divisi || user?.role || '').trim().toLowerCase()
+  const isAdmin = division === 'admin'
+  const isWarehouseAccount = division === 'gudang'
+
+  const [dashboardSummary, setDashboardSummary] = useState(null)
+  const [dashboardAccessDenied, setDashboardAccessDenied] = useState(false)
+  const [showAccessModal, setShowAccessModal] = useState(false)
+  const [accessUsers, setAccessUsers] = useState([])
+  const [accessLoading, setAccessLoading] = useState(false)
+  const [accessError, setAccessError] = useState('')
+  const [updatingAccessId, setUpdatingAccessId] = useState(null)
+
   const [salesOrders, setSalesOrders] = useState(() => {
     if (user?.token) {
       return Array.isArray(cachedDashboardData?.salesOrders) ? cachedDashboardData.salesOrders : []
@@ -336,18 +348,66 @@ export default function Dashboard({
       setSalesSyncing(true)
       setSalesSyncError('')
       try {
-        const rows = await fetchAllPages('/api/sales-orders', user.token, {
+        const summaryPromise = fetch('/api/dashboard', {
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${user.token}`,
+          },
           signal: requestController.signal,
-          concurrency: 4,
-          onProgress: showInitialLoading
-            ? (partialRows) => {
-                if (isCurrent && !requestController.signal.aborted && partialRows.length > 0) {
-                  setSalesOrders(partialRows.map(mapBackendSalesOrder))
-                  setSalesLoading(false)
-                }
-              }
-            : undefined,
-        })
+        }).then(async (res) => {
+          const payload = await res.json().catch(() => ({}))
+          if (res.status === 403) {
+            if (isCurrent && !requestController.signal.aborted) {
+              setDashboardAccessDenied(true)
+              setDashboardSummary(null)
+            }
+            return null
+          }
+          if (res.ok && payload?.status && payload?.data) {
+            if (isCurrent && !requestController.signal.aborted) {
+              setDashboardAccessDenied(false)
+              setDashboardSummary(payload.data)
+            }
+          }
+          return null
+        }).catch(() => null)
+
+        let rows = []
+        if (isWarehouseAccount) {
+          const [incoming, shipments] = await Promise.all([
+            fetchAllPages('/api/gudang/so-masuk', user.token, { signal: requestController.signal, concurrency: 4 }),
+            fetchAllPages('/api/gudang/pengiriman?include_cancelled=1', user.token, { signal: requestController.signal, concurrency: 4 }),
+            summaryPromise,
+          ])
+          const byOrderId = new Map()
+          shipments.forEach((shipment) => {
+            const so = shipment?.sales_order || shipment?.salesOrder
+            if (!so?.id) return
+            byOrderId.set(so.id, { ...so, pengiriman_gudang: shipment })
+          })
+          incoming.forEach((so) => {
+            if (!so?.id || byOrderId.has(so.id)) return
+            byOrderId.set(so.id, so)
+          })
+          rows = Array.from(byOrderId.values()).sort((a, b) => (b.id || 0) - (a.id || 0))
+        } else {
+          const [loadedRows] = await Promise.all([
+            fetchAllPages('/api/sales-orders', user.token, {
+              signal: requestController.signal,
+              concurrency: 4,
+              onProgress: showInitialLoading
+                ? (partialRows) => {
+                    if (isCurrent && !requestController.signal.aborted && partialRows.length > 0) {
+                      setSalesOrders(partialRows.map(mapBackendSalesOrder))
+                      setSalesLoading(false)
+                    }
+                  }
+                : undefined,
+            }),
+            summaryPromise,
+          ])
+          rows = loadedRows
+        }
 
         if (isCurrent && !requestController.signal.aborted) {
           const mappedOrders = rows.map(mapBackendSalesOrder)
@@ -379,7 +439,61 @@ export default function Dashboard({
       requestController?.abort()
       window.removeEventListener('kiky-sales-orders-updated', loadSalesOrders)
     }
-  }, [activeMenu, user?.token, dashboardCacheKey, dashboardStorageKey])
+  }, [activeMenu, user?.token, dashboardCacheKey, dashboardStorageKey, isWarehouseAccount])
+
+  const handleOpenAccessModal = async () => {
+    if (!user?.token || !isAdmin) return
+    setShowAccessModal(true)
+    setAccessLoading(true)
+    setAccessError('')
+    try {
+      const response = await fetch('/api/admin/dashboard-access', {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${user.token}`,
+        },
+      })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok || !payload?.status || !Array.isArray(payload.data)) {
+        throw new Error(payload?.message || 'Gagal memuat daftar hak akses dashboard.')
+      }
+      setAccessUsers(payload.data)
+    } catch (error) {
+      setAccessError(error.message || 'Gagal memuat daftar hak akses dashboard.')
+    } finally {
+      setAccessLoading(false)
+    }
+  }
+
+  const handleToggleUserDashboardAccess = async (targetUser) => {
+    if (!user?.token || !isAdmin || !targetUser?.id) return
+    setUpdatingAccessId(targetUser.id)
+    setAccessError('')
+    try {
+      const response = await fetch(`/api/admin/dashboard-access/${targetUser.id}`, {
+        method: 'PUT',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`,
+        },
+        body: JSON.stringify({ can_access_dashboard: !targetUser.can_access_dashboard }),
+      })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok || !payload?.status || !payload?.data) {
+        throw new Error(payload?.message || 'Gagal memperbarui hak akses dashboard.')
+      }
+      setAccessUsers((prev) => prev.map((item) => (
+        item.id === targetUser.id
+          ? { ...item, can_access_dashboard: Boolean(payload.data.can_access_dashboard) }
+          : item
+      )))
+    } catch (error) {
+      setAccessError(error.message || 'Gagal memperbarui hak akses dashboard.')
+    } finally {
+      setUpdatingAccessId(null)
+    }
+  }
 
   // Metrik Penjualan Riil
   const metrics = useMemo(() => {
@@ -399,7 +513,11 @@ export default function Dashboard({
       return sum + ((Number(o.box) || 10) * 1350000)
     }, 0)
 
-    const revenueJuta = (rawRevenue / 1000000).toLocaleString('id-ID', {
+    const effectiveRevenue = dashboardSummary?.metrics?.nilai_penjualan !== undefined && dashboardSummary.metrics.nilai_penjualan > 0
+      ? Number(dashboardSummary.metrics.nilai_penjualan)
+      : rawRevenue
+
+    const revenueJuta = (effectiveRevenue / 1000000).toLocaleString('id-ID', {
       minimumFractionDigits: 1,
       maximumFractionDigits: 2
     })
@@ -410,11 +528,11 @@ export default function Dashboard({
       pendingCount: pending.length,
       returCount: retur.length,
       totalBox,
-      rawRevenue,
+      rawRevenue: effectiveRevenue,
       revenueJuta,
-      targetAchievement: (rawRevenue / 225000000) * 100
+      targetAchievement: (effectiveRevenue / 225000000) * 100
     }
-  }, [salesOrders, user?.token])
+  }, [salesOrders, user?.token, dashboardSummary])
 
   // Top Sales Performance Leaderboard
   const topSalespeople = useMemo(() => {
@@ -656,6 +774,16 @@ export default function Dashboard({
 
                 {/* Tombol Aksi Nyata */}
                 <div className="flex items-center gap-2.5 flex-wrap">
+                  {user?.token && isAdmin && (
+                    <button
+                      type="button"
+                      onClick={handleOpenAccessModal}
+                      className="flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <Users className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                      <span>Akses Dashboard</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowExportModal(true)}
@@ -682,7 +810,9 @@ export default function Dashboard({
                 role={salesSyncError ? 'alert' : 'status'}
                 className={`rounded-lg px-3 py-2 text-xs ${salesSyncError ? 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300' : 'text-slate-500 dark:text-slate-400'}`}
               >
-                {salesSyncError || (salesLoading ? 'Memuat data penjualan dari database…' : `Data penjualan tersinkron dari database (${salesOrders.length} Sales Order${salesSyncing ? ' · menyegarkan…' : ''}).`)}
+                {salesSyncError || (salesLoading
+                  ? 'Memuat data penjualan dari database…'
+                  : `Data tersinkron dari database (${salesOrders.length} Sales Order${dashboardAccessDenied ? ' · ringkasan /api/dashboard dibatasi admin' : dashboardSummary ? ' · metrik server aktif' : ''}${salesSyncing ? ' · menyegarkan…' : ''}).`)}
               </p>
             )}
 
@@ -1161,6 +1291,86 @@ export default function Dashboard({
               >
                 <Download className="h-4 w-4" />
                 <span>Unduh Laporan</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Dialog: Kelola Akses Dashboard (Admin) */}
+      {showAccessModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onClick={() => setShowAccessModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] shadow-2xl overflow-hidden"
+          >
+            <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">Kelola Akses Dashboard</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Atur akun Penjualan dan Gudang yang diizinkan mengakses endpoint ringkasan Dashboard.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAccessModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 max-h-[60vh] overflow-y-auto space-y-2.5 text-xs">
+              {accessError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700 font-medium">
+                  {accessError}
+                </div>
+              )}
+              {accessLoading ? (
+                <p className="py-6 text-center text-slate-400">Memuat daftar pengguna...</p>
+              ) : accessUsers.length > 0 ? (
+                accessUsers.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 p-3"
+                  >
+                    <div>
+                      <p className="font-semibold text-slate-900 dark:text-white">{item.nama_lengkap}</p>
+                      <p className="text-[11px] text-slate-400">
+                        @{item.username} · Divisi {item.divisi}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={updatingAccessId === item.id}
+                      onClick={() => handleToggleUserDashboardAccess(item)}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer disabled:opacity-60 ${
+                        item.can_access_dashboard
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200'
+                      }`}
+                    >
+                      {updatingAccessId === item.id
+                        ? 'Menyimpan...'
+                        : item.can_access_dashboard
+                          ? 'Diizinkan'
+                          : 'Dinonaktifkan'}
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <p className="py-6 text-center text-slate-400">Belum ada pengguna Penjualan atau Gudang.</p>
+              )}
+            </div>
+            <div className="p-4 bg-slate-50 dark:bg-[#081524] border-t border-slate-100 dark:border-slate-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowAccessModal(false)}
+                className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                Tutup
               </button>
             </div>
           </div>

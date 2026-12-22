@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Pencil,
   Building2,
@@ -42,6 +42,16 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
   const [isLoadingProfile, setIsLoadingProfile] = useState(Boolean(user.token))
   const [isSavingProfile, setIsSavingProfile] = useState(false)
   const [isSavingPassword, setIsSavingPassword] = useState(false)
+  const [showWorkInfoModal, setShowWorkInfoModal] = useState(false)
+  const [isSavingWorkInfo, setIsSavingWorkInfo] = useState(false)
+  const [workInfoForm, setWorkInfoForm] = useState({
+    jabatan: user.role || '',
+    cabang: user.mainBranch || user.branch || '',
+    atasan_langsung: user.manager || '',
+  })
+  const isAdmin = String(
+    profileData.department || user?.division || user?.divisi || user?.department || ''
+  ).trim().toLowerCase() === 'admin'
 
   const mapApiProfile = (data, fallback = profileData) => {
     const divisionNames = { penjualan: 'Penjualan', gudang: 'Gudang', admin: 'Admin' }
@@ -135,6 +145,52 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
       setProfileNotice({ type: 'error', message: error.message || 'Profil gagal disimpan.' })
     } finally {
       setIsSavingProfile(false)
+    }
+  }
+
+  const handleOpenWorkInfo = () => {
+    setWorkInfoForm({
+      jabatan: profileData.role === 'Belum diisi' ? '' : (profileData.role || ''),
+      cabang: profileData.mainBranch === 'Belum diisi' ? '' : (profileData.mainBranch || ''),
+      atasan_langsung: profileData.manager === 'Belum diisi' ? '' : (profileData.manager || ''),
+    })
+    setShowWorkInfoModal(true)
+  }
+
+  const handleSaveWorkInfo = async (e) => {
+    e.preventDefault()
+    if (!user.token || !isAdmin) return
+    setIsSavingWorkInfo(true)
+    setProfileNotice(null)
+    try {
+      const response = await fetch('/api/profile/work-info', {
+        method: 'PUT',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
+        body: JSON.stringify({
+          jabatan: workInfoForm.jabatan || null,
+          cabang: workInfoForm.cabang || null,
+          atasan_langsung: workInfoForm.atasan_langsung || null,
+        }),
+      })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok || !payload.status || !payload.data) {
+        throw new Error(payload.message || `Info pekerjaan gagal disimpan (HTTP ${response.status}).`)
+      }
+      const nextProfile = {
+        ...profileData,
+        role: payload.data.jabatan || profileData.role,
+        branch: payload.data.cabang || profileData.branch,
+        mainBranch: payload.data.cabang || profileData.mainBranch,
+        manager: payload.data.atasan_langsung || profileData.manager,
+      }
+      setProfileData(nextProfile)
+      onUserUpdate?.({ ...user, ...nextProfile })
+      setProfileNotice({ type: 'success', message: payload.message || 'Informasi pekerjaan berhasil diperbarui.' })
+      setShowWorkInfoModal(false)
+    } catch (error) {
+      setProfileNotice({ type: 'error', message: error.message || 'Informasi pekerjaan gagal disimpan.' })
+    } finally {
+      setIsSavingWorkInfo(false)
     }
   }
 
@@ -302,13 +358,25 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
 
           {/* CARD 3: INFORMASI PEKERJAAN */}
           <div className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs">
-            <div>
-              <h3 className="text-base font-bold text-[#111e33]">
-                Informasi pekerjaan
-              </h3>
-              <p className="mt-0.5 text-xs text-slate-400">
-                Penempatan dan cakupan akses Anda di KIKY.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#111e33]">
+                  Informasi pekerjaan
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Penempatan dan cakupan akses Anda di KIKY.
+                </p>
+              </div>
+              {user.token && isAdmin && (
+                <button
+                  type="button"
+                  onClick={handleOpenWorkInfo}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>Ubah Info Kerja</span>
+                </button>
+              )}
             </div>
 
             <div className="mt-5 grid grid-cols-1 gap-y-5 gap-x-6 sm:grid-cols-2">
@@ -588,6 +656,87 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
                   className="rounded-xl bg-[#1b2b44] px-5 py-2 text-xs font-bold text-white shadow-sm shadow-[#1b2b44]/20 hover:bg-[#111e33] transition-all cursor-pointer disabled:opacity-60"
                 >
                   {isSavingPassword ? 'Menyimpan...' : 'Simpan Kata Sandi'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* =========================================================================
+          MODAL 3: EDIT INFORMASI PEKERJAAN (ADMIN)
+         ========================================================================= */}
+      {showWorkInfoModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-md rounded-3xl border border-slate-100 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3.5">
+              <div>
+                <h3 className="text-base font-bold text-[#111e33]">Edit Informasi Pekerjaan</h3>
+                <p className="text-xs text-slate-400">Perbarui jabatan, cabang, dan atasan langsung.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWorkInfoModal(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveWorkInfo} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Jabatan
+                </label>
+                <input
+                  type="text"
+                  value={workInfoForm.jabatan}
+                  onChange={(e) => setWorkInfoForm({ ...workInfoForm, jabatan: e.target.value })}
+                  placeholder="Contoh: Kepala Operasional"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Cabang / Gudang Utama
+                </label>
+                <input
+                  type="text"
+                  value={workInfoForm.cabang}
+                  onChange={(e) => setWorkInfoForm({ ...workInfoForm, cabang: e.target.value })}
+                  placeholder="Contoh: Cabang Bandung"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Atasan Langsung
+                </label>
+                <input
+                  type="text"
+                  value={workInfoForm.atasan_langsung}
+                  onChange={(e) => setWorkInfoForm({ ...workInfoForm, atasan_langsung: e.target.value })}
+                  placeholder="Nama atasan langsung"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowWorkInfoModal(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingWorkInfo}
+                  className="rounded-xl bg-[#1b2b44] px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#111e33] cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingWorkInfo ? 'Menyimpan...' : 'Simpan'}
                 </button>
               </div>
             </form>

@@ -101,6 +101,7 @@ export default function Pengaturan({
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [isSavingPassword, setIsSavingPassword] = useState(false)
 
   // Menggunakan teks Bahasa Indonesia
   const t = text
@@ -471,7 +472,8 @@ export default function Pengaturan({
 
                       <button
                         type="button"
-                        onClick={() => {
+                        disabled={isSavingPassword}
+                        onClick={async () => {
                           if (!oldPassword.trim()) {
                             setPasswordErrorMsg(
                               'Silakan masukkan kata sandi saat ini.'
@@ -493,9 +495,45 @@ export default function Pengaturan({
                             return
                           }
 
-                          setPasswordSuccessMsg(
-                            'Kata sandi berhasil diperbarui.'
-                          )
+                          if (user?.token) {
+                            setIsSavingPassword(true)
+                            setPasswordErrorMsg('')
+                            try {
+                              const response = await fetch('/api/profile/change-password', {
+                                method: 'PUT',
+                                headers: {
+                                  Accept: 'application/json',
+                                  'Content-Type': 'application/json',
+                                  Authorization: `Bearer ${user.token}`,
+                                },
+                                body: JSON.stringify({
+                                  current_password: oldPassword,
+                                  password: newPassword,
+                                  password_confirmation: confirmPassword,
+                                }),
+                              })
+                              const payload = await response.json().catch(() => ({}))
+                              if (!response.ok || !payload.status) {
+                                const firstErr = payload.errors
+                                  ? Object.values(payload.errors).flat()[0]
+                                  : null
+                                throw new Error(firstErr || payload.message || `Gagal memperbarui kata sandi (HTTP ${response.status}).`)
+                              }
+                              setPasswordSuccessMsg(
+                                payload.message || 'Kata sandi berhasil diperbarui di database.'
+                              )
+                            } catch (err) {
+                              setPasswordErrorMsg(err.message || 'Kata sandi gagal diperbarui.')
+                              setIsSavingPassword(false)
+                              return
+                            } finally {
+                              setIsSavingPassword(false)
+                            }
+                          } else {
+                            setPasswordSuccessMsg(
+                              'Kata sandi berhasil diperbarui.'
+                            )
+                          }
 
                           setPasswordErrorMsg('')
                           setShowChangePassword(false)
@@ -508,9 +546,9 @@ export default function Pengaturan({
                             setPasswordSuccessMsg('')
                           }, 4000)
                         }}
-                        className="flex-1 rounded-md bg-[#1b2b44] dark:bg-sky-600 py-2 text-xs font-semibold text-white hover:bg-[#111e33] dark:hover:bg-sky-500 transition-colors cursor-pointer min-h-[36px]"
+                        className="flex-1 rounded-md bg-[#1b2b44] dark:bg-sky-600 py-2 text-xs font-semibold text-white hover:bg-[#111e33] dark:hover:bg-sky-500 transition-colors cursor-pointer min-h-[36px] disabled:opacity-60"
                       >
-                        {t.passBtnSave}
+                        {isSavingPassword ? 'Menyimpan...' : t.passBtnSave}
                       </button>
 
                     </div>

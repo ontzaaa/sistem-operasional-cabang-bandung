@@ -17,7 +17,8 @@ import {
   Check,
   X,
   ArrowUpDown,
-  Boxes
+  Boxes,
+  FileText
 } from 'lucide-react';
 import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
@@ -465,6 +466,9 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
   const usesSalesReadApi = Boolean(user?.token) && !usesWarehouseApi;
   const usesApi = usesWarehouseApi || usesSalesReadApi;
   const canManageWarehouse = !user?.token || usesWarehouseApi;
+  const canReadMasterBarang = Boolean(user?.token) && ['penjualan', 'admin'].includes(division);
+  const canEditMasterBarang = Boolean(user?.token) && ['penjualan', 'admin'].includes(division);
+  const canImportBarang = !user?.token || usesWarehouseApi || ['penjualan', 'admin'].includes(division);
   const warehouseCacheKey = `${division || 'guest'}:${user?.id ?? user?.email ?? user?.username ?? 'authenticated'}`;
   const warehouseStorageKey = `kiky_warehouse_api_cache_v1_${encodeURIComponent(warehouseCacheKey)}`;
   const cachedWarehouseData = useMemo(() => {
@@ -510,6 +514,20 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
   const [showPickingModal, setShowPickingModal] = useState(false);
 
   const [dataBarang, setDataBarang] = useState(dataBarangSample);
+  const [barangLoading, setBarangLoading] = useState(false);
+  const [editingBarang, setEditingBarang] = useState(null);
+  const [barangEditForm, setBarangEditForm] = useState({
+    pack_per_carton: '1',
+    isi_per_pack: '1',
+    harga: '',
+    lokasi_rak: '',
+  });
+  const [isSavingBarang, setIsSavingBarang] = useState(false);
+  const [pickingListDetail, setPickingListDetail] = useState(null);
+  const [pickingListLoading, setPickingListLoading] = useState(false);
+  const [suratJalanData, setSuratJalanData] = useState(null);
+  const [suratJalanLoading, setSuratJalanLoading] = useState(false);
+  const [courierForm, setCourierForm] = useState({ nama_kurir: '', no_polisi: '', keterangan: '' });
   const [importNotification, setImportNotification] = useState(null);
   const [isImporting, setIsImporting] = useState(false);
   const fileInputRef = useRef(null);
@@ -541,7 +559,58 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
     setTimeout(() => setCopiedCode(null), 2000);
   };
 
+  const loadBackendMasterBarang = useCallback(async (signal) => {
+    if (!canReadMasterBarang || !user?.token) return [];
+    setBarangLoading(true);
+    try {
+      const response = await fetch('/api/master/barang', {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${user.token}`,
+        },
+        signal,
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.status || !Array.isArray(payload.data)) {
+        throw new Error(payload.message || 'Gagal memuat Master Barang dari database.');
+      }
+      const mapped = payload.data.map((item, idx) => ({
+        id: item.id,
+        no: idx + 1,
+        kode: item.kode_barang || '-',
+        nama: item.nama_barang || '-',
+        kode_induk: item.gudang || '-',
+        lokasi_rak: item.lokasi_rak || '',
+        pack_per_carton: Number(item.pack_per_carton) || 1,
+        isi_per_pack: Number(item.isi_per_pack) || 1,
+        quantity: Number(item.quantity) || 0,
+        carton: Number(item.carton) || 0,
+        pack: Number(item.pack) || 0,
+        pcs: Number(item.pcs) || 0,
+        harga: item.harga !== null && item.harga !== undefined ? Number(item.harga) : '',
+      }));
+      setDataBarang(mapped);
+      try {
+        localStorage.setItem('kiky_master_barang', JSON.stringify(mapped));
+      } catch (err) {
+        console.error('Gagal menyimpan cache barang:', err);
+      }
+      return mapped;
+    } finally {
+      setBarangLoading(false);
+    }
+  }, [canReadMasterBarang, user?.token]);
+
   useEffect(() => {
+    if (canReadMasterBarang) {
+      const controller = new AbortController();
+      loadBackendMasterBarang(controller.signal).catch((error) => {
+        if (error?.name !== 'AbortError') {
+          console.error('Gagal memuat Master Barang backend:', error);
+        }
+      });
+      return () => controller.abort();
+    }
     try {
       const stored = localStorage.getItem('kiky_master_barang');
       if (stored) {
@@ -553,11 +622,117 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
     } catch (e) {
       console.error(e);
     }
-  }, []);
+    return undefined;
+  }, [canReadMasterBarang, loadBackendMasterBarang]);
+
+  useEffect(() => {
+    if (!selectedOrder) {
+      setPickingListDetail(null);
+      setCourierForm({ nama_kurir: '', no_polisi: '', keterangan: '' });
+      return undefined;
+    }
+    setCourierForm({ nama_kurir: '', no_polisi: '', keterangan: '' });
+    if (!usesWarehouseApi || !selectedOrder.backendId || !user?.token) {
+      setPickingListDetail(null);
+      return undefined;
+    }
+    const controller = new AbortController();
+    setPickingListLoading(true);
+    fetch(`/api/gudang/pengiriman/${selectedOrder.backendId}/picking-list`, {
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${user.token}`,
+      },
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const payload = await response.json().catch(() => ({}));
+        if (response.ok && payload?.status && payload?.data) {
+          setPickingListDetail(payload.data);
+        }
+      })
+      .catch((error) => {
+        if (error?.name !== 'AbortError') {
+          console.error('Gagal memuat picking list:', error);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setPickingListLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [selectedOrder, usesWarehouseApi, user?.token]);
+
+  const handleOpenSuratJalan = async (order) => {
+    if (!usesWarehouseApi || !order?.backendId || !user?.token) return;
+    setSuratJalanLoading(true);
+    try {
+      const response = await fetch(`/api/gudang/pengiriman/${order.backendId}/surat-jalan`, {
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${user.token}`,
+        },
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.status || !payload?.data) {
+        throw new Error(payload?.message || `Gagal memuat Surat Jalan (HTTP ${response.status}).`);
+      }
+      setSuratJalanData(payload.data);
+    } catch (error) {
+      showToast('error', error.message || 'Gagal memuat Surat Jalan dari database.');
+    } finally {
+      setSuratJalanLoading(false);
+    }
+  };
+
+  const handleOpenEditBarang = (barang) => {
+    setEditingBarang(barang);
+    setBarangEditForm({
+      pack_per_carton: String(barang.pack_per_carton || 1),
+      isi_per_pack: String(barang.isi_per_pack || 1),
+      harga: barang.harga !== '' && barang.harga !== undefined ? String(barang.harga) : '',
+      lokasi_rak: barang.lokasi_rak || '',
+    });
+  };
+
+  const handleSaveBarangConfig = async (e) => {
+    e.preventDefault();
+    if (!editingBarang?.id || !user?.token || !canEditMasterBarang) return;
+    setIsSavingBarang(true);
+    try {
+      const response = await fetch(`/api/master/barang/${editingBarang.id}`, {
+        method: 'PUT',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${user.token}`,
+        },
+        body: JSON.stringify({
+          pack_per_carton: Number(barangEditForm.pack_per_carton) || 1,
+          isi_per_pack: Number(barangEditForm.isi_per_pack) || 1,
+          harga: barangEditForm.harga !== '' ? Number(barangEditForm.harga) : null,
+          lokasi_rak: barangEditForm.lokasi_rak.trim() || null,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.status) {
+        const firstErr = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
+        throw new Error(firstErr || payload?.message || 'Gagal memperbarui konfigurasi barang.');
+      }
+      await loadBackendMasterBarang();
+      setEditingBarang(null);
+      showToast('success', payload.message || `Konfigurasi barang ${editingBarang.kode} diperbarui.`);
+    } catch (error) {
+      showToast('error', error.message || 'Gagal memperbarui barang.');
+    } finally {
+      setIsSavingBarang(false);
+    }
+  };
 
   const handleFileUpload = async (e) => {
-    if (!canManageWarehouse) {
-      showToast('error', 'Akun Penjualan hanya dapat melihat data gudang.');
+    if (!canImportBarang) {
+      showToast('error', 'Akun ini tidak memiliki izin mengimpor master barang.');
       if (e.target) e.target.value = '';
       return;
     }
@@ -566,6 +741,36 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
 
     setIsImporting(true);
     try {
+      if (user?.token) {
+        const formData = new FormData();
+        formData.append('file_excel', file);
+        const endpoint = usesWarehouseApi ? '/api/gudang/import-barang' : '/api/import/barang';
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${user.token}`,
+          },
+          body: formData,
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload?.status) {
+          const firstErr = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
+          throw new Error(firstErr || payload?.message || 'Gagal mengimpor file barang ke server.');
+        }
+        setViewMode('barang');
+        setCurrentPage(1);
+        if (canReadMasterBarang) {
+          await loadBackendMasterBarang();
+        }
+        const stats = payload?.data;
+        const statsNote = stats && typeof stats === 'object'
+          ? ` (${Object.entries(stats).map(([k, v]) => `${k}: ${v}`).join(', ')})`
+          : '';
+        showToast('success', `${payload.message || 'Data stok barang berhasil diimpor!'}${statsNote}`);
+        return;
+      }
+
       const result = await readExcelFile(file);
       const mappedBarang = [];
       let counter = 1;
@@ -638,7 +843,14 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
             'Content-Type': 'application/json',
             Authorization: 'Bearer ' + user.token,
           },
-          ...(accepting ? {} : { body: JSON.stringify({ status_pengiriman: action.apiStatus }) }),
+          ...(accepting ? {} : {
+            body: JSON.stringify({
+              status_pengiriman: action.apiStatus,
+              ...(courierForm.nama_kurir.trim() ? { nama_kurir: courierForm.nama_kurir.trim() } : {}),
+              ...(courierForm.no_polisi.trim() ? { no_polisi: courierForm.no_polisi.trim() } : {}),
+              ...(courierForm.keterangan.trim() ? { keterangan: courierForm.keterangan.trim() } : {}),
+            }),
+          }),
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok || !payload.status) {
@@ -1056,7 +1268,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
               className="hidden"
               onChange={handleFileUpload}
             />
-            {canManageWarehouse && (
+            {canImportBarang && (
               <button
                 type="button"
                 onClick={() => fileInputRef.current && fileInputRef.current.click()}
@@ -1252,7 +1464,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
 
               {viewMode === 'barang' && (
                 <div className="flex items-center gap-2">
-                  {canManageWarehouse && (
+                  {canImportBarang && (
                     <button
                       type="button"
                       onClick={() => fileInputRef.current && fileInputRef.current.click()}
@@ -1443,7 +1655,13 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  {paginatedBarang.length > 0 ? (
+                  {barangLoading ? (
+                    <tr>
+                      <td colSpan={5} className="py-10 text-center text-xs text-slate-400">
+                        Memuat master barang dari database...
+                      </td>
+                    </tr>
+                  ) : paginatedBarang.length > 0 ? (
                     paginatedBarang.map((brg) => (
                       <tr
                         key={brg.no}
@@ -1463,26 +1681,38 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
 
                         <td className="py-3.5 px-4 font-mono text-slate-500 dark:text-slate-400">
                           {brg.kode_induk || '-'}
+                          {brg.lokasi_rak ? ` · Rak ${brg.lokasi_rak}` : ''}
                         </td>
 
                         <td className="py-3.5 px-4 sm:pr-5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(brg.kode)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition cursor-pointer"
-                          >
-                            {copiedCode === brg.kode ? (
-                              <>
-                                <Check className="w-3.5 h-3.5 text-emerald-500" />
-                                <span className="text-emerald-600 dark:text-emerald-400">Disalin</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3.5 h-3.5 text-slate-400" />
-                                <span>Salin</span>
-                              </>
+                          <div className="inline-flex items-center gap-1.5">
+                            {canEditMasterBarang && brg.id && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditBarang(brg)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                              >
+                                Atur
+                              </button>
                             )}
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(brg.kode)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                            >
+                              {copiedCode === brg.kode ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                  <span className="text-emerald-600 dark:text-emerald-400">Disalin</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5 text-slate-400" />
+                                  <span>Salin</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))
@@ -1631,27 +1861,74 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 </div>
               )}
 
-              {Array.isArray(selectedOrder.items) && selectedOrder.items.length > 0 && (
+              {(pickingListLoading || (Array.isArray(pickingListDetail?.items) ? pickingListDetail.items : selectedOrder.items)?.length > 0) && (
                 <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3.5">
-                  <p className="text-[11px] font-semibold text-slate-400 uppercase mb-2">
-                    Daftar Barang ({selectedOrder.items.length})
-                  </p>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <p className="text-[11px] font-semibold text-slate-400 uppercase">
+                      Picking List ({(pickingListDetail?.items || selectedOrder.items || []).length} item)
+                    </p>
+                    {pickingListLoading && (
+                      <span className="text-[10px] text-slate-400">Memuat stok rak...</span>
+                    )}
+                  </div>
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {selectedOrder.items.map((item, idx) => (
+                    {(pickingListDetail?.items || selectedOrder.items || []).map((item, idx) => (
                       <div key={`${item.kode_barang}-${idx}`} className="py-1.5 flex items-start justify-between gap-2">
                         <div>
                           <p className="font-semibold text-slate-800 dark:text-slate-100">{item.nama_barang}</p>
                           <p className="text-[11px] text-slate-400 font-mono">
                             {item.kode_barang}
                             {item.lokasi_rak && item.lokasi_rak !== '-' ? ` · Rak ${item.lokasi_rak}` : ''}
+                            {item.gudang && item.gudang !== '-' ? ` · ${item.gudang}` : ''}
                           </p>
+                          {item.stok_tersedia && (
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              Stok: {item.stok_tersedia.carton} box · {item.stok_tersedia.pack} pack · {item.stok_tersedia.quantity} pcs
+                            </p>
+                          )}
                         </div>
-                        <span className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                          {item.carton > 0 ? `${item.carton} box` : `${item.quantity} ${item.satuan || 'pcs'}`}
-                        </span>
+                        <div className="text-right whitespace-nowrap">
+                          <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                            {item.carton > 0 ? `${item.carton} box` : `${item.qty_diminta ?? item.quantity} ${item.satuan || 'pcs'}`}
+                          </span>
+                          {item.status_stok && (
+                            <div className={`text-[10px] font-semibold ${item.status_stok === 'Cukup' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                              {item.status_stok}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {usesWarehouseApi && canManageWarehouse && selectedOrder.backendStatus === 'Siap_Kirim' && (
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase">Info Pengiriman (Opsional)</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={courierForm.nama_kurir}
+                      onChange={(e) => setCourierForm((prev) => ({ ...prev, nama_kurir: e.target.value }))}
+                      placeholder="Nama kurir / sopir"
+                      className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={courierForm.no_polisi}
+                      onChange={(e) => setCourierForm((prev) => ({ ...prev, no_polisi: e.target.value }))}
+                      placeholder="No. Polisi armada"
+                      className="rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={courierForm.keterangan}
+                    onChange={(e) => setCourierForm((prev) => ({ ...prev, keterangan: e.target.value }))}
+                    placeholder="Catatan gudang (opsional)"
+                    className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100"
+                  />
                 </div>
               )}
 
@@ -1686,7 +1963,18 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
               )}
             </div>
 
-            <div className="p-4 bg-slate-50 dark:bg-[#081524] border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+            <div className="p-4 bg-slate-50 dark:bg-[#081524] border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 flex-wrap">
+              {usesWarehouseApi && selectedOrder.backendId && ['Siap_Kirim', 'Diperjalanan', 'Selesai'].includes(selectedOrder.backendStatus) && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenSuratJalan(selectedOrder)}
+                  disabled={suratJalanLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{suratJalanLoading ? 'Memuat...' : 'Surat Jalan'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedOrder(null)}
@@ -1873,6 +2161,203 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 Tutup
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL SURAT JALAN (BACKEND) */}
+      {suratJalanData && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setSuratJalanData(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-lg bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden"
+          >
+            <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Surat Jalan Resmi</p>
+                <h3 className="text-base font-bold font-mono text-slate-900 dark:text-white mt-0.5">
+                  {suratJalanData.nomor_surat_jalan}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuratJalanData(null)}
+                className="p-1.5 rounded-md text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 sm:p-5 space-y-4 text-xs max-h-[65vh] overflow-y-auto">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 rounded-md bg-slate-50 dark:bg-[#081524] p-3.5 border border-slate-100 dark:border-slate-800">
+                <div>
+                  <p className="text-slate-400">No. Sales Order</p>
+                  <p className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">{suratJalanData.nomor_so}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Tanggal SO</p>
+                  <p className="font-semibold text-slate-900 dark:text-white mt-0.5">{suratJalanData.tanggal_so || '-'}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Status</p>
+                  <p className="font-semibold text-slate-900 dark:text-white mt-0.5">{suratJalanData.status_pengiriman}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Pelanggan</p>
+                  <p className="font-semibold text-slate-900 dark:text-white mt-0.5">{suratJalanData.pelanggan?.nama_pelanggan || '-'}</p>
+                  <p className="text-[11px] text-slate-400">{suratJalanData.pelanggan?.kota || ''}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Petugas Gudang</p>
+                  <p className="font-semibold text-slate-900 dark:text-white mt-0.5">{suratJalanData.petugas_gudang || '-'}</p>
+                </div>
+                <div>
+                  <p className="text-slate-400">Kurir / Armada</p>
+                  <p className="font-semibold text-slate-900 dark:text-white mt-0.5">
+                    {suratJalanData.nama_kurir || '-'} {suratJalanData.no_polisi ? `(${suratJalanData.no_polisi})` : ''}
+                  </p>
+                </div>
+              </div>
+              {(suratJalanData.keterangan || suratJalanData.keterangan_so) && (
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3">
+                  <p className="text-[11px] font-semibold text-slate-400 uppercase">Keterangan / Isi Surat Jalan</p>
+                  <p className="mt-1 text-slate-700 dark:text-slate-200 whitespace-pre-line">{suratJalanData.keterangan || suratJalanData.keterangan_so}</p>
+                </div>
+              )}
+              <div className="overflow-x-auto rounded-md border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-slate-50 dark:bg-[#081524] text-[11px] font-semibold text-slate-500">
+                    <tr>
+                      <th className="py-2 px-3">Kode</th>
+                      <th className="py-2 px-3">Nama Barang</th>
+                      <th className="py-2 px-3 text-right">Box</th>
+                      <th className="py-2 px-3 text-right">Pack</th>
+                      <th className="py-2 px-3 text-right">Qty</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {(suratJalanData.items || []).map((item, idx) => (
+                      <tr key={`${item.kode_barang}-${idx}`}>
+                        <td className="py-2 px-3 font-mono">{item.kode_barang}</td>
+                        <td className="py-2 px-3 font-medium">{item.nama_barang}</td>
+                        <td className="py-2 px-3 text-right">{item.carton}</td>
+                        <td className="py-2 px-3 text-right">{item.pack}</td>
+                        <td className="py-2 px-3 text-right">{item.quantity} {item.satuan}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="p-4 bg-slate-50 dark:bg-[#081524] border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSuratJalanData(null)}
+                className="px-4 py-2 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[#1b2b44] dark:bg-sky-600 text-white text-xs font-semibold hover:bg-[#142038] dark:hover:bg-sky-500 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ATUR KEMASAN & HARGA BARANG */}
+      {editingBarang && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setEditingBarang(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-lg bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden"
+          >
+            <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <p className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400">{editingBarang.kode}</p>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">{editingBarang.nama}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingBarang(null)}
+                className="p-1.5 rounded-md text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveBarangConfig} className="p-4 sm:p-5 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Pack / Carton</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={barangEditForm.pack_per_carton}
+                    onChange={(e) => setBarangEditForm((prev) => ({ ...prev, pack_per_carton: e.target.value }))}
+                    className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Isi / Pack (PCS)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={barangEditForm.isi_per_pack}
+                    onChange={(e) => setBarangEditForm((prev) => ({ ...prev, isi_per_pack: e.target.value }))}
+                    className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Harga (Rp)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={barangEditForm.harga}
+                  onChange={(e) => setBarangEditForm((prev) => ({ ...prev, harga: e.target.value }))}
+                  placeholder="Opsional"
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1">Lokasi Rak</label>
+                <input
+                  type="text"
+                  value={barangEditForm.lokasi_rak}
+                  onChange={(e) => setBarangEditForm((prev) => ({ ...prev, lokasi_rak: e.target.value }))}
+                  placeholder="Contoh: A-01"
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingBarang(null)}
+                  className="px-4 py-2 rounded-md border border-slate-200 dark:border-slate-700 font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingBarang}
+                  className="px-4 py-2 rounded-md bg-[#1b2b44] dark:bg-sky-600 text-white font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingBarang ? 'Menyimpan...' : 'Simpan'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
