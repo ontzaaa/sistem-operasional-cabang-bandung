@@ -1,19 +1,16 @@
 import { useState, useEffect } from 'react'
 import {
-  CheckCircle,
-  AlertCircle,
   Sun,
   Moon,
   Monitor,
   Check
 } from 'lucide-react'
-import LupaSandiModal from '../Login/LupaSandiModal'
 
 // Kamus teks halaman Pengaturan (Bahasa Indonesia)
 const text = {
   breadcrumb: 'Pengaturan',
   headerTitle: 'Pengaturan Akun',
-  headerDesc: 'Kelola preferensi sistem, tema tampilan, notifikasi, dan keamanan akun.',
+  headerDesc: 'Kelola preferensi sistem dan tema tampilan aplikasi operasional.',
 
   prefTitle: 'Preferensi Sistem',
   prefDesc: 'Atur tema tampilan aplikasi operasional.',
@@ -23,19 +20,7 @@ const text = {
   themeDark: 'Tema Gelap (Dark)',
   themeSystem: 'Otomatis (Sistem)',
 
-
   btnLogout: 'Keluar Akun',
-
-  secTitle: 'Keamanan Akun',
-  secDesc: 'Pengaturan akses dan kata sandi akun.',
-  passTitle: 'Kata Sandi',
-  passChanged: 'Terakhir diubah: 1 Oktober 2026',
-  passOldPh: 'Kata sandi saat ini',
-  passNewPh: 'Kata sandi baru (min. 8 karakter)',
-  passConfirmPh: 'Konfirmasi kata sandi baru',
-  passBtnChange: 'Ubah Kata Sandi',
-  passBtnCancel: 'Batal',
-  passBtnSave: 'Simpan'
 }
 
 // Helper untuk menerapkan tema ke seluruh halaman
@@ -53,10 +38,6 @@ const applyThemeToDOM = (themeMode) => {
 }
 
 export default function Pengaturan({
-  user = {
-    name: 'Andi Wijaya',
-    role: 'Operasional Gudang & Penjualan'
-  },
   onLogout
 }) {
   // State Tema
@@ -90,18 +71,6 @@ export default function Pengaturan({
       })
     )
   }
-
-  // State Keamanan Akun
-  const [showChangePassword, setShowChangePassword] = useState(false)
-  const [showLupaSandiModal, setShowLupaSandiModal] = useState(false)
-
-  const [passwordSuccessMsg, setPasswordSuccessMsg] = useState('')
-  const [passwordErrorMsg, setPasswordErrorMsg] = useState('')
-
-  const [oldPassword, setOldPassword] = useState('')
-  const [newPassword, setNewPassword] = useState('')
-  const [confirmPassword, setConfirmPassword] = useState('')
-  const [isSavingPassword, setIsSavingPassword] = useState(false)
 
   // Menggunakan teks Bahasa Indonesia
   const t = text
@@ -138,11 +107,8 @@ export default function Pengaturan({
           </p>
         </div>
 
-        {/* Grid Layout Utama */}
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-
-          {/* Kolom Kiri: Preferensi */}
-          <div className="space-y-6 lg:col-span-2">
+        {/* Konten Utama */}
+        <div className="space-y-6">
 
             {/* Card 1: Preferensi Umum dan Tema */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 sm:p-6 shadow-xs">
@@ -342,272 +308,8 @@ export default function Pengaturan({
 
             </div>
 
-          </div>
-
-          {/* Kolom Kanan: Keamanan Akun */}
-          <div className="lg:col-span-1">
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 sm:p-6 shadow-xs">
-
-              <div className="mb-4">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {t.secTitle}
-                </h2>
-
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                  {t.secDesc}
-                </p>
-              </div>
-
-              <div>
-
-                <p className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                  {t.passTitle}
-                </p>
-
-                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  {t.passChanged}
-                </p>
-
-                {/* Feedback Password Berhasil */}
-                {passwordSuccessMsg && (
-                  <div className="mt-3 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-50 dark:bg-emerald-950/40 p-2.5 text-xs text-emerald-800 dark:text-emerald-300">
-                    <CheckCircle className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400 mt-0.5" />
-                    <span>{passwordSuccessMsg}</span>
-                  </div>
-                )}
-
-                {/* Feedback Password Error */}
-                {passwordErrorMsg && (
-                  <div className="mt-3 flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-50 dark:bg-rose-950/40 p-2.5 text-xs text-rose-800 dark:text-rose-300">
-                    <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
-                    <span>{passwordErrorMsg}</span>
-                  </div>
-                )}
-
-                {/* Form Ganti Password */}
-                {showChangePassword ? (
-                  <div className="mt-3 space-y-2.5">
-
-                    {/* Password Lama */}
-                    <div>
-                      <label className="sr-only">
-                        {t.passOldPh}
-                      </label>
-
-                      <input
-                        type="password"
-                        placeholder={t.passOldPh}
-                        value={oldPassword}
-                        onChange={(e) => {
-                          setOldPassword(e.target.value)
-                          setPasswordErrorMsg('')
-                        }}
-                        className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1b2b44] dark:focus:border-sky-400 focus:outline-none focus:ring-1 focus:ring-[#1b2b44]"
-                      />
-
-                      <div className="mt-1 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setShowLupaSandiModal(true)}
-                          className="text-[10px] font-medium text-[#1b2b44] dark:text-sky-400 hover:underline cursor-pointer"
-                        >
-                          Lupa kata sandi saat ini?
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Password Baru */}
-                    <div>
-                      <label className="sr-only">
-                        {t.passNewPh}
-                      </label>
-
-                      <input
-                        type="password"
-                        placeholder={t.passNewPh}
-                        value={newPassword}
-                        onChange={(e) => {
-                          setNewPassword(e.target.value)
-                          setPasswordErrorMsg('')
-                        }}
-                        className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1b2b44] dark:focus:border-sky-400 focus:outline-none focus:ring-1 focus:ring-[#1b2b44]"
-                      />
-                    </div>
-
-                    {/* Konfirmasi Password */}
-                    <div>
-                      <label className="sr-only">
-                        {t.passConfirmPh}
-                      </label>
-
-                      <input
-                        type="password"
-                        placeholder={t.passConfirmPh}
-                        value={confirmPassword}
-                        onChange={(e) => {
-                          setConfirmPassword(e.target.value)
-                          setPasswordErrorMsg('')
-                        }}
-                        className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:border-[#1b2b44] dark:focus:border-sky-400 focus:outline-none focus:ring-1 focus:ring-[#1b2b44]"
-                      />
-                    </div>
-
-                    {/* Tombol Form Password */}
-                    <div className="flex gap-2 pt-1">
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowChangePassword(false)
-                          setOldPassword('')
-                          setNewPassword('')
-                          setConfirmPassword('')
-                          setPasswordErrorMsg('')
-                        }}
-                        className="flex-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 transition-colors cursor-pointer min-h-[36px]"
-                      >
-                        {t.passBtnCancel}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isSavingPassword}
-                        onClick={async () => {
-                          if (!oldPassword.trim()) {
-                            setPasswordErrorMsg(
-                              'Silakan masukkan kata sandi saat ini.'
-                            )
-                            return
-                          }
-
-                          if (newPassword.length < 8) {
-                            setPasswordErrorMsg(
-                              'Kata sandi baru minimal harus 8 karakter.'
-                            )
-                            return
-                          }
-
-                          if (newPassword !== confirmPassword) {
-                            setPasswordErrorMsg(
-                              'Konfirmasi kata sandi baru tidak cocok.'
-                            )
-                            return
-                          }
-
-                          if (user?.token) {
-                            setIsSavingPassword(true)
-                            setPasswordErrorMsg('')
-                            try {
-                              const response = await fetch('/api/profile/change-password', {
-                                method: 'PUT',
-                                headers: {
-                                  Accept: 'application/json',
-                                  'Content-Type': 'application/json',
-                                  Authorization: `Bearer ${user.token}`,
-                                },
-                                body: JSON.stringify({
-                                  current_password: oldPassword,
-                                  password: newPassword,
-                                  password_confirmation: confirmPassword,
-                                }),
-                              })
-                              const payload = await response.json().catch(() => ({}))
-                              if (!response.ok || !payload.status) {
-                                const firstErr = payload.errors
-                                  ? Object.values(payload.errors).flat()[0]
-                                  : null
-                                throw new Error(firstErr || payload.message || `Gagal memperbarui kata sandi (HTTP ${response.status}).`)
-                              }
-                              setPasswordSuccessMsg(
-                                payload.message || 'Kata sandi berhasil diperbarui di database.'
-                              )
-                            } catch (err) {
-                              setPasswordErrorMsg(err.message || 'Kata sandi gagal diperbarui.')
-                              setIsSavingPassword(false)
-                              return
-                            } finally {
-                              setIsSavingPassword(false)
-                            }
-                          } else {
-                            setPasswordSuccessMsg(
-                              'Kata sandi berhasil diperbarui.'
-                            )
-                          }
-
-                          setPasswordErrorMsg('')
-                          setShowChangePassword(false)
-
-                          setOldPassword('')
-                          setNewPassword('')
-                          setConfirmPassword('')
-
-                          setTimeout(() => {
-                            setPasswordSuccessMsg('')
-                          }, 4000)
-                        }}
-                        className="flex-1 rounded-md bg-[#1b2b44] dark:bg-sky-600 py-2 text-xs font-semibold text-white hover:bg-[#111e33] dark:hover:bg-sky-500 transition-colors cursor-pointer min-h-[36px] disabled:opacity-60"
-                      >
-                        {isSavingPassword ? 'Menyimpan...' : t.passBtnSave}
-                      </button>
-
-                    </div>
-                  </div>
-                ) : (
-
-                  /* Tampilan Awal Keamanan Akun */
-                  <div className="mt-3 space-y-2">
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowChangePassword(true)
-                        setPasswordSuccessMsg('')
-                        setPasswordErrorMsg('')
-                      }}
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer min-h-[38px]"
-                    >
-                      {t.passBtnChange}
-                    </button>
-
-                    <div className="text-center">
-                      <button
-                        type="button"
-                        onClick={() => setShowLupaSandiModal(true)}
-                        className="text-[11px] font-medium text-[#1b2b44] dark:text-sky-400 hover:underline cursor-pointer"
-                      >
-                        Lupa kata sandi akun?
-                      </button>
-                    </div>
-
-                  </div>
-                )}
-
-              </div>
-            </div>
-          </div>
-
         </div>
       </div>
-
-      {/* Modal Dialog Lupa Kata Sandi */}
-      <LupaSandiModal
-        isOpen={showLupaSandiModal}
-        onClose={() => setShowLupaSandiModal(false)}
-        initialIdentifier={user?.username || user?.name || ''}
-        onSuccess={({ message }) => {
-          setPasswordSuccessMsg(
-            message || 'Kata sandi akun Anda berhasil diperbarui.'
-          )
-
-          setPasswordErrorMsg('')
-          setShowLupaSandiModal(false)
-
-          setTimeout(() => {
-            setPasswordSuccessMsg('')
-          }, 4000)
-        }}
-      />
 
     </div>
   )
