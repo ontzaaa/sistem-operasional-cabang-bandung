@@ -63,15 +63,15 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
     return {
       ...fallback,
       name: data.nama_lengkap || fallback.name,
-      role: data.jabatan || fallback.role,
-      branch: data.cabang || fallback.branch,
+      role: data.jabatan || fallback.role || 'Belum diisi',
+      branch: data.cabang || fallback.branch || 'Belum diisi',
       idNumber: data.id ? `KRY - ${String(data.id).padStart(4, '0')}` : fallback.idNumber,
       email: data.email || fallback.email,
-      phone: data.no_telepon || '',
-      location: data.domisili || '',
+      phone: data.no_telepon || 'Belum diisi',
+      location: data.domisili || 'Belum diisi',
       department: data.divisi ? (divisionNames[data.divisi.toLowerCase()] || data.divisi) : fallback.department,
-      mainBranch: data.cabang || fallback.mainBranch,
-      manager: data.atasan_langsung || fallback.manager,
+      mainBranch: data.cabang || fallback.mainBranch || 'Belum diisi',
+      manager: data.atasan_langsung || fallback.manager || 'Belum diisi',
       joinDate: joinedDate,
     }
   }
@@ -113,7 +113,14 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
     .toUpperCase() || 'AW'
 
   const handleOpenEdit = () => {
-    setEditForm({ ...profileData })
+    setEditForm({
+      ...profileData,
+      phone: profileData.phone === 'Belum diisi' ? '' : profileData.phone,
+      location: profileData.location === 'Belum diisi' ? '' : profileData.location,
+      role: profileData.role === 'Belum diisi' ? '' : profileData.role,
+      mainBranch: profileData.mainBranch === 'Belum diisi' ? '' : profileData.mainBranch,
+      manager: profileData.manager === 'Belum diisi' ? '' : profileData.manager,
+    })
     setShowEditModal(true)
   }
 
@@ -129,7 +136,14 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
       const response = await fetch('/api/profile', {
         method: 'PUT',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
-        body: JSON.stringify({ nama_lengkap: editForm.name, no_telepon: editForm.phone, domisili: editForm.location }),
+        body: JSON.stringify({
+          nama_lengkap: editForm.name,
+          no_telepon: editForm.phone || null,
+          domisili: editForm.location || null,
+          jabatan: editForm.role || null,
+          cabang: editForm.mainBranch || null,
+          atasan_langsung: editForm.manager || null,
+        }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok || !payload.status || !payload.data) {
@@ -462,6 +476,7 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
                   onClick={() => setShowPasswordModal(true)}
                   className="text-xs font-semibold text-[#1b2b44] hover:underline cursor-pointer"
                 >
+                  Ubah
                 </button>
               </div>
 
@@ -506,7 +521,7 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
               </button>
             </div>
 
-            <form onSubmit={handleSaveProfile} className="mt-5 space-y-4">
+            <form onSubmit={handleSaveProfile} className="mt-5 space-y-4 max-h-[70vh] overflow-y-auto pr-1">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Nama Lengkap
@@ -520,28 +535,71 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Nomor Telepon
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editForm.phone}
-                  onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10 transition-colors"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Nomor Telepon
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.phone}
+                    onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                    placeholder="Contoh: 0812-xxxx-xxxx"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10 transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Domisili
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.location}
+                    onChange={(e) => setEditForm({ ...editForm, location: e.target.value })}
+                    placeholder="Contoh: Bandung"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10 transition-colors"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Jabatan
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.role}
+                    onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
+                    placeholder="Contoh: Staf Gudang"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10 transition-colors"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Cabang / Gudang Utama
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.mainBranch}
+                    onChange={(e) => setEditForm({ ...editForm, mainBranch: e.target.value, branch: e.target.value })}
+                    placeholder="Contoh: Cabang Bandung"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10 transition-colors"
+                  />
+                </div>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Domisili
+                  Atasan Langsung
                 </label>
                 <input
                   type="text"
-                  required
-                  value={editForm.location}
-                  onChange={(e) => setEditForm({ ...editForm, location: e.target.value })}
+                  value={editForm.manager}
+                  onChange={(e) => setEditForm({ ...editForm, manager: e.target.value })}
+                  placeholder="Nama atasan langsung"
                   className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs text-slate-800 focus:border-[#1b2b44] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/10 transition-colors"
                 />
               </div>

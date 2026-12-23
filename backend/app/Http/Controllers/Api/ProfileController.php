@@ -46,6 +46,9 @@ public function update(Request $request)
         'email' => 'sometimes|required|email|max:255|unique:users,email,' . $user->id,
         'no_telepon' => 'sometimes|nullable|string|max:20',
         'domisili' => 'sometimes|nullable|string|max:255',
+        'jabatan' => 'sometimes|nullable|string|max:255',
+        'cabang' => 'sometimes|nullable|string|max:255',
+        'atasan_langsung' => 'sometimes|nullable|string|max:255',
     ]);
 
     if ($validator->fails()) {
