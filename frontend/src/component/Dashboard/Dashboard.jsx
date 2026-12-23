@@ -8,6 +8,7 @@ import Pergudangan from '../Gudang/Pergudangan'
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache'
 import { fetchAllPages } from '../../utils/apiPagination'
 import { exportToExcel } from '../../utils/excelHelper'
+import { parseSuratJalanNotes } from '../../utils/orderStatusFlow'
 import {
   Download,
   Plus,
@@ -154,7 +155,9 @@ export default function Dashboard({
   useEffect(() => {
     try {
       localStorage.setItem('kiky_active_menu', activeMenu)
-    } catch {}
+    } catch (error) {
+      console.error('Gagal menyimpan menu aktif:', error)
+    }
   }, [activeMenu])
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -165,7 +168,9 @@ export default function Dashboard({
     setShowLogoutConfirm(false)
     try {
       localStorage.removeItem('kiky_active_menu')
-    } catch {}
+    } catch (error) {
+      console.error('Gagal membersihkan menu aktif:', error)
+    }
     onLogout?.()
   }
 
@@ -207,11 +212,16 @@ export default function Dashboard({
     }
     const firstDetail = details[0] || {}
     const itemNames = details.map((detail) => detail.barang?.nama_barang).filter(Boolean)
+    const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(
+      order?.keterangan,
+      shipment?.nomor_surat_jalan
+    )
 
     return {
       id: order?.nomor_so || `SO-${order?.id || ''}`,
       backendId: order?.id,
       invoice: order?.nomor_so || `SO-${order?.id || ''}`,
+      rawDate: dateValue,
       date: parsedDate && !Number.isNaN(parsedDate.getTime())
         ? parsedDate.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })
         : '-',
@@ -222,11 +232,38 @@ export default function Dashboard({
       total: `Rp ${totalValue.toLocaleString('id-ID')}`,
       customer: order?.customer?.nama_pelanggan || '-',
       city: order?.customer?.kota || 'Bandung',
+      noSuratJalan,
+      isiSuratJalan,
+      shipmentStatus: shipment?.status_pengiriman || '',
+      waktuKirim: shipment?.waktu_kirim ? String(shipment.waktu_kirim).slice(0, 10) : '',
       itemNo: firstDetail.barang?.kode_barang || '-',
       itemDesc: itemNames.length > 1 ? `${itemNames[0]} (+${itemNames.length - 1} item)` : (itemNames[0] || '-'),
       warehouseStatus: order?.status === 'Cancelled'
         ? 'Dibatalkan'
         : warehouseStatusMap[shipment?.status_pengiriman] || 'Menunggu diproses',
+    }
+  }
+
+  const mapLocalOrderItem = (item, idx) => {
+    const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(
+      item.keterangan || item.isiSuratJalan || '',
+      item.noSuratJalan || ''
+    )
+    return {
+      ...item,
+      id: item.id || item.invoice || `SO-2026-${String(idx + 1).padStart(3, '0')}`,
+      rawDate: item.rawDate || '',
+      date: item.detailDate || item.date || 'Terbaru',
+      salesperson: item.salesman || item.salesperson || 'Tim Sales KIKY',
+      box: Number(item.carton) || Number(item.box) || (item.quantity ? Math.max(1, Math.round(Number(item.quantity) / 10)) : 10),
+      status: item.status || item.salesStatus || 'Pending',
+      total: item.total || (item.totalValue ? `Rp ${(item.totalValue).toLocaleString('id-ID')}` : 'Rp 25.000.000'),
+      totalValue: item.totalValue || (Number(item.carton || 10) * 1250000),
+      customer: item.customer || item.customerName || 'Toko Pelanggan',
+      city: item.city || 'Bandung',
+      noSuratJalan,
+      isiSuratJalan: item.isiSuratJalan || isiSuratJalan,
+      warehouseStatus: item.warehouseStatus || (item.status === 'Dikonfirmasi' ? 'Diproses' : item.status === 'Retur' ? 'Retur' : 'Menunggu')
     }
   }
 
@@ -259,19 +296,7 @@ export default function Dashboard({
       if (stored) {
         const parsed = JSON.parse(stored)
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((item, idx) => ({
-            ...item,
-            id: item.id || item.invoice || `SO-2026-${String(idx + 1).padStart(3, '0')}`,
-            date: item.detailDate || item.date || 'Terbaru',
-            salesperson: item.salesman || item.salesperson || 'Tim Sales KIKY',
-            box: Number(item.carton) || Number(item.box) || (item.quantity ? Math.max(1, Math.round(Number(item.quantity) / 10)) : 10),
-            status: item.status || item.salesStatus || 'Pending',
-            total: item.total || (item.totalValue ? `Rp ${(item.totalValue).toLocaleString('id-ID')}` : 'Rp 25.000.000'),
-            totalValue: item.totalValue || (Number(item.carton || 10) * 1250000),
-            customer: item.customer || item.customerName || 'Toko Pelanggan',
-            city: item.city || 'Bandung',
-            warehouseStatus: item.warehouseStatus || (item.status === 'Dikonfirmasi' ? 'Diproses' : item.status === 'Retur' ? 'Retur' : 'Menunggu')
-          }))
+          return parsed.map(mapLocalOrderItem)
         }
       }
     } catch (e) {
@@ -297,24 +322,13 @@ export default function Dashboard({
           if (!stored) return
           const parsed = JSON.parse(stored)
           if (Array.isArray(parsed)) {
-            setSalesOrders(parsed.map((item, idx) => ({
-              ...item,
-              id: item.id || item.invoice || `SO-2026-${String(idx + 1).padStart(3, '0')}`,
-              date: item.detailDate || item.date || 'Terbaru',
-              salesperson: item.salesman || item.salesperson || 'Tim Sales KIKY',
-              box: Number(item.carton) || Number(item.box) || (item.quantity ? Math.max(1, Math.round(Number(item.quantity) / 10)) : 10),
-              status: item.status || item.salesStatus || 'Pending',
-              total: item.total || (item.totalValue ? `Rp ${(item.totalValue).toLocaleString('id-ID')}` : 'Rp 25.000.000'),
-              totalValue: item.totalValue || (Number(item.carton || 10) * 1250000),
-              customer: item.customer || item.customerName || 'Toko Pelanggan',
-              city: item.city || 'Bandung',
-              warehouseStatus: item.warehouseStatus || (item.status === 'Dikonfirmasi' ? 'Diproses' : item.status === 'Retur' ? 'Retur' : 'Menunggu')
-            })))
+            setSalesOrders(parsed.map(mapLocalOrderItem))
           }
         } catch (err) {
           console.error('Gagal sinkron data lokal:', err)
         }
       }
+      handleLocalSync()
       window.addEventListener('storage', handleLocalSync)
       window.addEventListener('kiky-excel-imported', handleLocalSync)
       return () => {
@@ -323,7 +337,7 @@ export default function Dashboard({
       }
     }
 
-    if (activeMenu !== 'dashboard') return undefined
+    if (activeMenu !== 'dashboard' && activeMenu !== 'reminder') return undefined
 
     let requestController
     let isCurrent = true
@@ -335,29 +349,31 @@ export default function Dashboard({
       setSalesSyncing(true)
       setSalesSyncError('')
       try {
-        const summaryPromise = fetch('/api/dashboard', {
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${user.token}`,
-          },
-          signal: requestController.signal,
-        }).then(async (res) => {
-          const payload = await res.json().catch(() => ({}))
-          if (res.status === 403) {
-            if (isCurrent && !requestController.signal.aborted) {
-              setDashboardAccessDenied(true)
-              setDashboardSummary(null)
-            }
-            return null
-          }
-          if (res.ok && payload?.status && payload?.data) {
-            if (isCurrent && !requestController.signal.aborted) {
-              setDashboardAccessDenied(false)
-              setDashboardSummary(payload.data)
-            }
-          }
-          return null
-        }).catch(() => null)
+        const summaryPromise = activeMenu === 'dashboard'
+          ? fetch('/api/dashboard', {
+              headers: {
+                Accept: 'application/json',
+                Authorization: `Bearer ${user.token}`,
+              },
+              signal: requestController.signal,
+            }).then(async (res) => {
+              const payload = await res.json().catch(() => ({}))
+              if (res.status === 403) {
+                if (isCurrent && !requestController.signal.aborted) {
+                  setDashboardAccessDenied(true)
+                  setDashboardSummary(null)
+                }
+                return null
+              }
+              if (res.ok && payload?.status && payload?.data) {
+                if (isCurrent && !requestController.signal.aborted) {
+                  setDashboardAccessDenied(false)
+                  setDashboardSummary(payload.data)
+                }
+              }
+              return null
+            }).catch(() => null)
+          : Promise.resolve(null)
 
         let rows = []
         if (isWarehouseAccount) {
@@ -384,11 +400,11 @@ export default function Dashboard({
               concurrency: 4,
               onProgress: showInitialLoading
                 ? (partialRows) => {
-                    if (isCurrent && !requestController.signal.aborted && partialRows.length > 0) {
-                      setSalesOrders(partialRows.map(mapBackendSalesOrder))
-                      setSalesLoading(false)
-                    }
+                  if (isCurrent && !requestController.signal.aborted && partialRows.length > 0) {
+                    setSalesOrders(partialRows.map(mapBackendSalesOrder))
+                    setSalesLoading(false)
                   }
+                }
                 : undefined,
             }),
             summaryPromise,
@@ -421,10 +437,12 @@ export default function Dashboard({
 
     loadSalesOrders()
     window.addEventListener('kiky-sales-orders-updated', loadSalesOrders)
+    window.addEventListener('kiky-warehouse-updated', loadSalesOrders)
     return () => {
       isCurrent = false
       requestController?.abort()
       window.removeEventListener('kiky-sales-orders-updated', loadSalesOrders)
+      window.removeEventListener('kiky-warehouse-updated', loadSalesOrders)
     }
   }, [activeMenu, user?.token, dashboardCacheKey, dashboardStorageKey, isWarehouseAccount])
 
@@ -890,11 +908,10 @@ export default function Dashboard({
                             key={f}
                             type="button"
                             onClick={() => setSalesFilter(f)}
-                            className={`px-3 py-1 rounded-md font-semibold capitalize transition-all cursor-pointer ${
-                              salesFilter === f
-                                ? 'bg-white dark:bg-[#0c1e33] text-slate-900 dark:text-white shadow-2xs'
-                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                            }`}
+                            className={`px-3 py-1 rounded-md font-semibold capitalize transition-all cursor-pointer ${salesFilter === f
+                              ? 'bg-white dark:bg-[#0c1e33] text-slate-900 dark:text-white shadow-2xs'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                              }`}
                           >
                             {f === 'semua' ? `Semua (${salesOrders.length})` : f}
                           </button>
@@ -961,13 +978,12 @@ export default function Dashboard({
                                 </td>
                                 <td className="py-3 px-3 text-center">
                                   <span
-                                    className={`inline-block px-2.5 py-0.5 rounded text-[11px] font-semibold border ${
-                                      isConfirmed
-                                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800'
-                                        : isRetur
+                                    className={`inline-block px-2.5 py-0.5 rounded text-[11px] font-semibold border ${isConfirmed
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800'
+                                      : isRetur
                                         ? 'bg-purple-50 dark:bg-purple-950/40 text-purple-800 dark:text-purple-400 border-purple-200 dark:border-purple-800'
                                         : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-400 border-amber-200 dark:border-amber-800'
-                                    }`}
+                                      }`}
                                   >
                                     {ord.status}
                                   </span>
@@ -1056,7 +1072,7 @@ export default function Dashboard({
         ) : activeMenu === 'penjualan' ? (
           <Penjualan user={user} onBack={() => setActiveMenu('dashboard')} />
         ) : activeMenu === 'reminder' ? (
-          <Reminder />
+          <Reminder user={user} salesOrders={salesOrders} />
         ) : activeMenu === 'profile' ? (
           <ProfilePengguna user={user} onUserUpdate={onUserUpdate} />
         ) : activeMenu === 'pengaturan' ? (
@@ -1265,11 +1281,10 @@ export default function Dashboard({
                       type="button"
                       disabled={updatingAccessId === item.id}
                       onClick={() => handleToggleUserDashboardAccess(item)}
-                      className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer disabled:opacity-60 ${
-                        item.can_access_dashboard
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                          : 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200'
-                      }`}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer disabled:opacity-60 ${item.can_access_dashboard
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                        : 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200'
+                        }`}
                     >
                       {updatingAccessId === item.id
                         ? 'Menyimpan...'
