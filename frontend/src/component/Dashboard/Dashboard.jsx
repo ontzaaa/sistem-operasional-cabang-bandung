@@ -7,29 +7,16 @@ import Penjualan from '../Penjualan/penjualan'
 import Pergudangan from '../Gudang/Pergudangan'
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache'
 import { fetchAllPages } from '../../utils/apiPagination'
+import { exportToExcel } from '../../utils/excelHelper'
 import {
   Download,
   Plus,
-  ArrowRight,
   ArrowLeft,
-  ChevronRight,
-  Package,
-  RotateCcw,
   Search,
-  Check,
   X,
-  FileSpreadsheet,
   LogOut,
   Menu,
-  ShoppingCart,
-  Users,
-  Store,
-  Wallet,
-  ArrowUpRight,
-  CheckCircle2,
-  Folder,
-  FolderOpen,
-  FileText
+  Users
 } from 'lucide-react'
 
 // Data operasional pesanan penjualan KIKY untuk wilayah Cabang Bandung
@@ -184,7 +171,7 @@ export default function Dashboard({
 
   // State Modal Ekspor Rekap
   const [showExportModal, setShowExportModal] = useState(false)
-  const [selectedFolder, setSelectedFolder] = useState('Folder Unduhan (Downloads)')
+  const [exportScope, setExportScope] = useState('semua')
   const [exportFormat, setExportFormat] = useState('excel')
   const [exportSuccess, setExportSuccess] = useState('')
 
@@ -498,10 +485,11 @@ export default function Dashboard({
   // Metrik Penjualan Riil
   const metrics = useMemo(() => {
     const totalOrders = salesOrders.length
-    const confirmed = salesOrders.filter(o => o.status === 'Dikonfirmasi')
+    const confirmed = salesOrders.filter(o => o.status === 'Dikonfirmasi' || o.status === 'Selesai')
     const pending = salesOrders.filter(o => o.status === 'Pending')
     const retur = salesOrders.filter(o => o.status === 'Retur')
-    const totalBox = salesOrders.reduce((sum, o) => sum + (Number(o.box) || 10), 0)
+    const totalBox = salesOrders.reduce((sum, o) => sum + (Number(o.box) || 0), 0)
+    const returBox = retur.reduce((sum, o) => sum + (Number(o.box) || 0), 0)
 
     const rawRevenue = salesOrders.reduce((sum, o) => {
       if (user?.token) return sum + (Number(o.totalValue) || 0)
@@ -510,7 +498,7 @@ export default function Dashboard({
         const parsed = Number(o.total.replace(/[^0-9]/g, ''))
         if (!isNaN(parsed) && parsed > 0) return sum + parsed
       }
-      return sum + ((Number(o.box) || 10) * 1350000)
+      return sum + ((Number(o.box) || 0) * 1350000)
     }, 0)
 
     const effectiveRevenue = dashboardSummary?.metrics?.nilai_penjualan !== undefined && dashboardSummary.metrics.nilai_penjualan > 0
@@ -527,10 +515,10 @@ export default function Dashboard({
       confirmedCount: confirmed.length,
       pendingCount: pending.length,
       returCount: retur.length,
+      returBox,
       totalBox,
       rawRevenue: effectiveRevenue,
       revenueJuta,
-      targetAchievement: (effectiveRevenue / 225000000) * 100
     }
   }, [salesOrders, user?.token, dashboardSummary])
 
@@ -591,6 +579,10 @@ export default function Dashboard({
       month: 'long',
       year: 'numeric'
     })
+    const targetOrders = exportScope === 'filter' ? displayedOrders : salesOrders
+    const totalScopeBox = targetOrders.reduce((sum, o) => sum + (Number(o.box) || 0), 0)
+    const totalScopeValue = targetOrders.reduce((sum, o) => sum + (Number(o.totalValue) || 0), 0)
+    const dateStamp = new Date().toISOString().slice(0, 10)
 
     if (exportFormat === 'pdf') {
       const printWindow = window.open('', '_blank')
@@ -599,81 +591,77 @@ export default function Dashboard({
           <!DOCTYPE html>
           <html>
           <head>
-            <title>Laporan Rekap Penjualan KIKY - ${today}</title>
+            <title>Rekap Penjualan KIKY - ${today}</title>
             <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; padding: 28px; color: #1e293b; }
-              .header { border-bottom: 2px solid #0f2b48; padding-bottom: 12px; margin-bottom: 20px; }
-              .company { font-size: 20px; font-weight: 800; color: #0f2b48; margin: 0; }
-              .sub { font-size: 12px; color: #64748b; margin-top: 4px; }
-              .kpi-row { display: flex; gap: 16px; margin-bottom: 20px; }
-              .kpi-card { flex: 1; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 14px; }
-              .kpi-label { font-size: 10px; font-weight: bold; color: #64748b; text-transform: uppercase; }
-              .kpi-val { font-size: 16px; font-weight: 800; color: #0f2b48; margin-top: 4px; }
-              table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 12px; }
-              th, td { border: 1px solid #cbd5e1; padding: 7px 10px; text-align: left; }
-              th { background-color: #f1f5f9; font-weight: 700; color: #334155; }
-              .text-center { text-align: center; }
-              .footer { margin-top: 24px; font-size: 10px; color: #94a3b8; display: flex; justify-content: space-between; }
-              @media print { body { padding: 12px; } }
+              body { font-family: Arial, Helvetica, sans-serif; padding: 24px 28px; color: #111827; font-size: 12px; }
+              .kop { border-bottom: 2px solid #111827; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-end; }
+              .kop h1 { font-size: 15px; margin: 0; letter-spacing: 0.2px; }
+              .kop p { font-size: 11px; color: #4b5563; margin: 3px 0 0; }
+              .meta { text-align: right; font-size: 11px; color: #374151; }
+              table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 8px; }
+              th, td { border: 1px solid #d1d5db; padding: 6px 8px; text-align: left; }
+              th { background: #f3f4f6; font-weight: 700; }
+              tfoot td { background: #f9fafb; font-weight: 700; }
+              .num { text-align: right; }
+              .ctr { text-align: center; }
+              .sign { margin-top: 28px; display: flex; justify-content: space-between; font-size: 11px; color: #4b5563; }
+              @media print { body { padding: 0; } }
             </style>
           </head>
           <body>
-            <div class="header">
-              <h1 class="company">PT SOLO MURNI - KIKY CABANG BANDUNG</h1>
-              <div class="sub">Laporan Rekapitulasi Operasional Penjualan &bull; Periode: ${today} &bull; Petugas: ${user.name || 'Andi Wijaya'}</div>
-            </div>
-
-            <div class="kpi-row">
-              <div class="kpi-card">
-                <div class="kpi-label">Total Omzet Penjualan</div>
-                <div class="kpi-val">Rp ${metrics.revenueJuta} Juta</div>
+            <div class="kop">
+              <div>
+                <h1>PT SOLO MURNI &mdash; CABANG BANDUNG</h1>
+                <p>Rekapitulasi Penjualan Operasional</p>
               </div>
-              <div class="kpi-card">
-                <div class="kpi-label">Total Sales Order</div>
-                <div class="kpi-val">${metrics.totalOrders} Transaksi</div>
-              </div>
-              <div class="kpi-card">
-                <div class="kpi-label">Volume Terdistribusi</div>
-                <div class="kpi-val">${metrics.totalBox} Dus / Karton</div>
-              </div>
-              <div class="kpi-card">
-                <div class="kpi-label">Status Retur Toko</div>
-                <div class="kpi-val">${metrics.returCount} Nota Retur</div>
+              <div class="meta">
+                <div>Tanggal: ${today}</div>
+                <div>Petugas: ${user.name || '-'}</div>
               </div>
             </div>
 
             <table>
               <thead>
                 <tr>
-                  <th style="width: 32px;" class="text-center">No</th>
-                  <th>No. Sales Order</th>
+                  <th style="width: 30px;" class="ctr">No</th>
+                  <th>No. SO</th>
                   <th>Tanggal</th>
-                  <th>Pelanggan & Wilayah</th>
+                  <th>Pelanggan</th>
+                  <th>Kota</th>
                   <th>Salesperson</th>
-                  <th class="text-center">Dus</th>
-                  <th>Nilai Transaksi</th>
-                  <th class="text-center">Status</th>
+                  <th class="num">Box</th>
+                  <th class="num">Nilai Transaksi</th>
+                  <th class="ctr">Status</th>
                 </tr>
               </thead>
               <tbody>
-                ${salesOrders.map((o, idx) => `
+                ${targetOrders.map((o, idx) => `
                   <tr>
-                    <td class="text-center">${idx + 1}</td>
-                    <td><strong>${o.id}</strong></td>
+                    <td class="ctr">${idx + 1}</td>
+                    <td>${o.id}</td>
                     <td>${o.date || '-'}</td>
-                    <td>${o.customer} (${o.city || 'Bandung'})</td>
+                    <td>${o.customer || '-'}</td>
+                    <td>${o.city || '-'}</td>
                     <td>${o.salesperson || '-'}</td>
-                    <td class="text-center"><strong>${o.box || 0}</strong></td>
-                    <td>${o.total || '-'}</td>
-                    <td class="text-center">${o.status || '-'}</td>
+                    <td class="num">${Number(o.box || 0).toLocaleString('id-ID')}</td>
+                    <td class="num">${o.total || '-'}</td>
+                    <td class="ctr">${o.status || '-'}</td>
                   </tr>
                 `).join('')}
               </tbody>
+              <tfoot>
+                <tr>
+                  <td colspan="6">Total (${targetOrders.length} transaksi)</td>
+                  <td class="num">${totalScopeBox.toLocaleString('id-ID')}</td>
+                  <td class="num">Rp ${totalScopeValue.toLocaleString('id-ID')}</td>
+                  <td></td>
+                </tr>
+              </tfoot>
             </table>
 
-            <div class="footer">
-              <div>Dicetak otomatis melalui Sistem Operasional KIKY Cabang Bandung</div>
-              <div>Halaman 1 dari 1</div>
+            <div class="sign">
+              <span>Dicetak: ${new Date().toLocaleString('id-ID')}</span>
+              <span>Bagian Penjualan / Operasional</span>
             </div>
 
             <script>
@@ -683,37 +671,48 @@ export default function Dashboard({
           </html>
         `)
         printWindow.document.close()
-        setExportSuccess(`Dokumen PDF rekap berhasil disiapkan dan dialog cetak telah dibuka!`)
+        setExportSuccess('Halaman cetak PDF dibuka.')
       }
+    } else if (exportFormat === 'excel') {
+      const exportRows = targetOrders.map((o, idx) => ({
+        No: idx + 1,
+        'No. Sales Order': o.id,
+        Tanggal: o.date || '-',
+        Pelanggan: o.customer || '-',
+        Kota: o.city || '-',
+        Salesperson: o.salesperson || '-',
+        'Jumlah Box': Number(o.box || 0),
+        'Nilai Transaksi': Number(o.totalValue || 0),
+        Status: o.status || '-',
+      }))
+      exportToExcel(exportRows, `Rekap_Penjualan_Bandung_${dateStamp}.xlsx`, 'Rekap Penjualan')
+      setExportSuccess(`File Excel (${targetOrders.length} data) selesai diunduh.`)
     } else {
-      // Excel / CSV dengan UTF-8 BOM
-      const headers = 'No,No Sales Order,Tanggal,Pelanggan,Kota/Wilayah,Salesperson,Volume Dus/Box,Nilai Transaksi,Status Penjualan\n'
-      const rows = salesOrders
+      const headers = 'No,No Sales Order,Tanggal,Pelanggan,Kota,Salesperson,Box,Nilai Transaksi,Status\n'
+      const rows = targetOrders
         .map(
-          (o, idx) => `${idx + 1},"${o.id}","${o.date || ''}","${o.customer}","${o.city || 'Bandung'}","${o.salesperson || ''}",${o.box || 0},"${o.total || ''}","${o.status || ''}"`
+          (o, idx) => `${idx + 1},"${o.id}","${o.date || ''}","${o.customer || ''}","${o.city || ''}","${o.salesperson || ''}",${o.box || 0},"${o.total || ''}","${o.status || ''}"`
         )
         .join('\n')
 
-      const summaryRow = `\nTotal Ringkasan,,,"${salesOrders.length} Transaksi",,${metrics.totalBox},"Rp ${metrics.revenueJuta} Juta",\n`
-      const content = '\uFEFF' + headers + rows + summaryRow
+      const content = '\uFEFF' + headers + rows
       const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
-      const fileName = `Rekap_Penjualan_KIKY_Bandung_${new Date().toISOString().slice(0, 10)}.csv`
       link.setAttribute('href', url)
-      link.setAttribute('download', fileName)
+      link.setAttribute('download', `Rekap_Penjualan_Bandung_${dateStamp}.csv`)
       document.body.appendChild(link)
       link.click()
       document.body.removeChild(link)
       URL.revokeObjectURL(url)
 
-      setExportSuccess(`Rekap ${exportFormat.toUpperCase()} berhasil diunduh (${salesOrders.length} transaksi) ke "${selectedFolder}"!`)
+      setExportSuccess(`File CSV (${targetOrders.length} data) selesai diunduh.`)
     }
 
     setTimeout(() => {
       setShowExportModal(false)
       setExportSuccess('')
-    }, 2200)
+    }, 1800)
   }
 
   return (
@@ -752,187 +751,134 @@ export default function Dashboard({
             TAMPILAN DASHBOARD UTAMA OPERASIONAL KIKY (BERSIH, PROFESIONAL & HUMANIS)
            ========================================================================= */}
         {activeMenu === 'dashboard' ? (
-          <div className="space-y-6 max-w-7xl mx-auto">
-            {/* Kop Operasional Resmi PT Solo Murni */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 sm:p-6 shadow-xs">
-              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                <div>
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                    <span>PT SOLO MURNI</span>
-                    <span>&bull;</span>
-                    <span className="text-[#1b2b44] dark:text-sky-400 font-bold">CABANG BANDUNG</span>
-                    <span>&bull;</span>
-                    <span>{new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</span>
-                  </div>
-                  <h1 className="text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-                    Dashboard Operasional Cabang
-                  </h1>
-                  <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                    Aktivitas pesanan masuk, pergerakan dus ATK KIKY, dan omzet berjalan wilayah Bandung Raya.
-                  </p>
-                </div>
+          <div className="space-y-5 max-w-7xl mx-auto">
+            {/* Header Dashboard */}
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                  Dashboard Operasional
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  PT Solo Murni Cabang Bandung · {new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                </p>
+              </div>
 
-                {/* Tombol Aksi Nyata */}
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  {user?.token && isAdmin && (
-                    <button
-                      type="button"
-                      onClick={handleOpenAccessModal}
-                      className="flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                    >
-                      <Users className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-                      <span>Akses Dashboard</span>
-                    </button>
-                  )}
+              <div className="flex items-center gap-2 flex-wrap">
+                {user?.token && isAdmin && (
                   <button
                     type="button"
-                    onClick={() => setShowExportModal(true)}
-                    className="flex items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    onClick={handleOpenAccessModal}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                   >
-                    <Download className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-                    <span>Ekspor Rekap Laporan</span>
+                    <Users className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                    <span>Akses Dashboard</span>
                   </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowExportModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>Ekspor Rekap</span>
+                </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setActiveMenu('penjualan')}
-                    className="flex items-center gap-1.5 rounded-lg bg-[#1b2b44] dark:bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-[#243856] dark:hover:bg-sky-500 transition-colors cursor-pointer shadow-xs"
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>Buat Sales Order</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveMenu('penjualan')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1b2b44] dark:bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#243856] dark:hover:bg-sky-500 transition-colors cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Buat Sales Order</span>
+                </button>
               </div>
             </div>
 
             {user?.token && (
               <p
                 role={salesSyncError ? 'alert' : 'status'}
-                className={`rounded-lg px-3 py-2 text-xs ${salesSyncError ? 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300' : 'text-slate-500 dark:text-slate-400'}`}
+                className={`rounded-lg border px-3.5 py-2.5 text-xs ${salesSyncError ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300' : 'border-slate-200 bg-white text-slate-600 dark:border-slate-800 dark:bg-[#0c1e33] dark:text-slate-300'}`}
               >
                 {salesSyncError || (salesLoading
                   ? 'Memuat data penjualan dari database…'
-                  : `Data tersinkron dari database (${salesOrders.length} Sales Order${dashboardAccessDenied ? ' · ringkasan /api/dashboard dibatasi admin' : dashboardSummary ? ' · metrik server aktif' : ''}${salesSyncing ? ' · menyegarkan…' : ''}).`)}
+                  : `Data tersinkron dari database (${salesOrders.length} Sales Order${dashboardAccessDenied ? ' · ringkasan server dibatasi admin' : ''}${salesSyncing ? ' · menyegarkan…' : ''}).`)}
               </p>
             )}
 
-            {/* 4 Kartu KPI Utama Operasional */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              {/* Card 1: Nilai Penjualan */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 shadow-xs flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                    <span>NILAI PENJUALAN</span>
-                    <Wallet className="h-4 w-4 text-[#1b2b44] dark:text-sky-400" />
-                  </div>
-                  <div className="mt-3 flex items-baseline gap-1.5">
-                    <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                      Rp {metrics.revenueJuta}
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">Juta</span>
-                  </div>
-                </div>
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                  <span className="text-slate-500 dark:text-slate-400">Target Cabang: Rp 225 Jt</span>
-                  <span className="font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
-                    {metrics.targetAchievement.toLocaleString('id-ID', { maximumFractionDigits: 1 })}%
-                  </span>
-                </div>
+            {/* 4 Kartu Ringkasan */}
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-4">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Nilai Penjualan</p>
+                <p className="mt-1 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                  Rp {metrics.revenueJuta} <span className="text-xs font-normal text-slate-400">jt</span>
+                </p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Total nilai {metrics.totalOrders} transaksi
+                </p>
               </div>
 
-              {/* Card 2: Sales Order Masuk */}
               <div
                 onClick={() => setActiveMenu('penjualan')}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 shadow-xs flex flex-col justify-between hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
               >
-                <div>
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                    <span>SALES ORDER MASUK</span>
-                    <ShoppingCart className="h-4 w-4 text-slate-400" />
-                  </div>
-                  <div className="mt-3 flex items-baseline gap-1.5">
-                    <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                      {metrics.totalOrders}
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Transaksi</span>
-                  </div>
-                </div>
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">{metrics.confirmedCount} Dikonfirmasi</span>
-                  <span className="text-amber-700 dark:text-amber-400 font-semibold">{metrics.pendingCount} Pending</span>
-                </div>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Sales Order</p>
+                <p className="mt-1 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                  {metrics.totalOrders} <span className="text-xs font-normal text-slate-400">order</span>
+                </p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {metrics.confirmedCount} selesai/proses · {metrics.pendingCount} pending
+                </p>
               </div>
 
-              {/* Card 3: Fisik Terdistribusi */}
               <div
                 onClick={() => setActiveMenu('penjualan')}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 shadow-xs flex flex-col justify-between hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
               >
-                <div>
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                    <span>FISIK TERDISTRIBUSI</span>
-                    <Package className="h-4 w-4 text-slate-400" />
-                  </div>
-                  <div className="mt-3 flex items-baseline gap-1.5">
-                    <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                      {metrics.totalBox}
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Dus / Karton</span>
-                  </div>
-                </div>
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span>Produk Buku &amp; Kertas</span>
-                  <span className="font-semibold text-slate-700 dark:text-slate-300">Area Bandung</span>
-                </div>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Volume Terkirim</p>
+                <p className="mt-1 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                  {metrics.totalBox.toLocaleString('id-ID')} <span className="text-xs font-normal text-slate-400">box</span>
+                </p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  Total box/karton pesanan
+                </p>
               </div>
 
-              {/* Card 4: Klaim Retur Toko */}
               <div
                 onClick={() => setActiveMenu('penjualan')}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 shadow-xs flex flex-col justify-between hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors cursor-pointer"
               >
-                <div>
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                    <span>KLAIM RETUR TOKO</span>
-                    <RotateCcw className="h-4 w-4 text-slate-400" />
-                  </div>
-                  <div className="mt-3 flex items-baseline gap-1.5">
-                    <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                      {metrics.returCount}
-                    </span>
-                    <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Nota Retur</span>
-                  </div>
-                </div>
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                  <span className="text-slate-600 dark:text-slate-300 font-medium">Pemeriksaan Fisik Gudang</span>
-                  <span className="text-rose-600 dark:text-rose-400 font-bold">12 Dus</span>
-                </div>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Retur</p>
+                <p className="mt-1 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                  {metrics.returCount} <span className="text-xs font-normal text-slate-400">nota</span>
+                </p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {metrics.returBox > 0 ? `${metrics.returBox} box diretur` : 'Tidak ada retur'}
+                </p>
               </div>
             </div>
 
             {/* Layout Operasional 2 Kolom (8 : 4 Grid) */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
               {/* Kolom Kiri: Tabel Transaksi Sales Order Terkini (8 cols) */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] shadow-xs lg:col-span-8 flex flex-col justify-between overflow-hidden">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] lg:col-span-8 flex flex-col justify-between overflow-hidden">
                 <div>
-                  <div className="p-5 border-b border-slate-100 dark:border-slate-800 space-y-3">
+                  <div className="p-4 sm:px-5 border-b border-slate-100 dark:border-slate-800 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                       <div>
-                        <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                          Daftar Sales Order Terkini
+                        <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                          Sales Order Terbaru
                         </h2>
                         <p className="text-xs text-slate-500 dark:text-slate-400">
-                          Order penjualan wilayah Bandung yang terdaftar di sistem operasional
+                          Daftar transaksi cabang Bandung
                         </p>
                       </div>
 
                       <button
                         type="button"
                         onClick={() => setActiveMenu('penjualan')}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#1b2b44] dark:text-sky-400 hover:underline cursor-pointer"
+                        className="text-xs font-semibold text-[#1b2b44] dark:text-sky-400 hover:underline cursor-pointer text-left"
                       >
-                        <span>Buka Modul Penjualan</span>
-                        <ArrowUpRight className="h-3.5 w-3.5" />
+                        Lihat semua
                       </button>
                     </div>
 
@@ -1041,37 +987,29 @@ export default function Dashboard({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 p-3.5 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
                   <span>Menampilkan {displayedOrders.length} dari {salesOrders.length} pesanan</span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveMenu('penjualan')}
-                    className="font-semibold text-[#1b2b44] dark:text-sky-400 hover:underline cursor-pointer"
-                  >
-                    Buka seluruh data di Modul Penjualan &rarr;
-                  </button>
                 </div>
               </div>
 
-              {/* Kolom Kanan: Kategori Terlaris & Tim Sales Lapangan (4 cols) */}
-              <div className="space-y-6 lg:col-span-4">
-                {/* Panel 1: Produk KIKY Terlaris */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 shadow-xs">
+              {/* Kolom Kanan: Kategori & Salesperson (4 cols) */}
+              <div className="space-y-5 lg:col-span-4">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-4 sm:p-5">
                   <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-3">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">Kategori Produk KIKY</h3>
-                    <span className="text-[11px] text-slate-400 font-medium">Bulan Berjalan</span>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">Kategori Produk</h3>
+                    <span className="text-[11px] text-slate-400">Ringkasan</span>
                   </div>
 
                   <div className="space-y-3 text-xs">
                     {topCategories.map((cat, i) => (
                       <div key={i}>
                         <div className="flex items-center justify-between mb-1">
-                          <span className="font-semibold text-slate-700 dark:text-slate-300">{cat.name}</span>
-                          <span className="font-bold text-slate-900 dark:text-white">{cat.box > 0 ? `${cat.box} Dus` : `${cat.pct}%`}</span>
+                          <span className="font-medium text-slate-700 dark:text-slate-300">{cat.name}</span>
+                          <span className="font-semibold text-slate-900 dark:text-white">{cat.box} box</span>
                         </div>
-                        <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div className="h-1.5 w-full rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
                           <div
-                            className="h-full bg-[#1b2b44] dark:bg-sky-500 rounded-full"
+                            className="h-full bg-[#1b2b44] dark:bg-sky-500"
                             style={{ width: `${cat.pct}%` }}
                           />
                         </div>
@@ -1080,26 +1018,24 @@ export default function Dashboard({
                   </div>
                 </div>
 
-                {/* Panel 2: Kontribusi Sales Lapangan Area Bandung */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 shadow-xs">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-4 sm:p-5">
                   <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800 mb-3">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">Salesperson Lapangan</h3>
-                    <span className="text-[11px] text-slate-400 font-medium">Bandung Raya</span>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">Salesperson</h3>
+                    <span className="text-[11px] text-slate-400">Jumlah Order</span>
                   </div>
 
-                  <div className="space-y-2.5 text-xs">
-                    {topSalespeople.map((sp, idx) => (
-                      <div key={idx} className="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-[#081524] border border-slate-100 dark:border-slate-800">
-                        <div className="flex items-center gap-2">
-                          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[#1b2b44] dark:bg-sky-600 text-[10px] font-bold text-white">
-                            {idx + 1}
-                          </span>
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">{sp.name}</span>
+                  {topSalespeople.length > 0 ? (
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                      {topSalespeople.map((sp, idx) => (
+                        <div key={idx} className="py-2 flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-800 dark:text-slate-200">{sp.name}</span>
+                          <span className="text-slate-500 dark:text-slate-400">{sp.box} box · {sp.count} SO</span>
                         </div>
-                        <span className="font-bold text-slate-900 dark:text-white">{sp.box} Dus ({sp.count} SO)</span>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-400 py-2">Belum ada transaksi.</p>
+                  )}
                 </div>
               </div>
             </div>
@@ -1205,92 +1141,75 @@ export default function Dashboard({
       {/* Modal Dialog: Ekspor Rekap Laporan Penjualan */}
       {showExportModal && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-4"
           onClick={() => setShowExportModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-6 shadow-2xl space-y-4"
+            className="w-full max-w-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] shadow-xl overflow-hidden"
           >
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-lg bg-[#1b2b44]/10 dark:bg-sky-500/10 text-[#1b2b44] dark:text-sky-400">
-                  <FileSpreadsheet className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-slate-900 dark:text-white text-sm sm:text-base">Ekspor Laporan Penjualan</h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">PT Solo Murni Cabang Bandung</p>
-                </div>
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="font-semibold text-slate-900 dark:text-white text-sm">Ekspor Rekap Penjualan</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Cabang Bandung</p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowExportModal(false)}
-                className="p-1 rounded-md text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
-                <X className="h-5 w-5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
 
-            {/* Pilihan Format */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Pilih Format Laporan:</label>
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                {[
-                  { id: 'excel', label: 'Excel (.xlsx)', icon: FileSpreadsheet },
-                  { id: 'pdf', label: 'Dokumen PDF', icon: FileText },
-                  { id: 'csv', label: 'Data CSV', icon: FileText },
-                ].map((fmt) => (
-                  <button
-                    key={fmt.id}
-                    type="button"
-                    onClick={() => setExportFormat(fmt.id)}
-                    className={`p-2.5 rounded-lg border font-semibold text-center transition-all cursor-pointer flex flex-col items-center gap-1 ${
-                      exportFormat === fmt.id
-                        ? 'border-[#1b2b44] dark:border-sky-500 bg-[#1b2b44] dark:bg-sky-600 text-white shadow-xs'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <fmt.icon className="h-4 w-4" />
-                    <span>{fmt.label}</span>
-                  </button>
-                ))}
+            <div className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Format</label>
+                <select
+                  value={exportFormat}
+                  onChange={(e) => setExportFormat(e.target.value)}
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#1b2b44] dark:focus:border-sky-500 cursor-pointer"
+                >
+                  <option value="excel">Excel (.xlsx)</option>
+                  <option value="csv">CSV (.csv)</option>
+                  <option value="pdf">PDF (Cetak)</option>
+                </select>
               </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">Data</label>
+                <select
+                  value={exportScope}
+                  onChange={(e) => setExportScope(e.target.value)}
+                  className="w-full rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#1b2b44] dark:focus:border-sky-500 cursor-pointer"
+                >
+                  <option value="semua">Semua transaksi ({salesOrders.length} data)</option>
+                  <option value="filter">Sesuai filter tabel ({displayedOrders.length} data)</option>
+                </select>
+              </div>
+
+              {exportSuccess && (
+                <div className="rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+                  {exportSuccess}
+                </div>
+              )}
             </div>
 
-            {/* Total Data Rekap */}
-            <div className="rounded-lg bg-slate-50 dark:bg-[#081524] p-3 text-xs text-slate-600 dark:text-slate-400 space-y-1 border border-slate-100 dark:border-slate-800">
-              <div className="flex justify-between">
-                <span>Total Data Terpilih:</span>
-                <span className="font-bold text-slate-900 dark:text-white">{salesOrders.length} Transaksi</span>
-              </div>
-              <div className="flex justify-between">
-                <span>Nilai Total Omzet:</span>
-                <span className="font-bold text-slate-900 dark:text-white">Rp {metrics.revenueJuta} Juta</span>
-              </div>
-            </div>
-
-            {exportSuccess && (
-              <div className="rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 p-2.5 text-xs text-emerald-800 dark:text-emerald-300 font-medium">
-                {exportSuccess}
-              </div>
-            )}
-
-            {/* Action Buttons */}
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="px-5 py-3.5 bg-slate-50 dark:bg-[#081524] border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowExportModal(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md cursor-pointer"
               >
                 Batal
               </button>
               <button
                 type="button"
                 onClick={handleExecuteExport}
-                className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1b2b44] hover:bg-[#243856] dark:bg-sky-600 dark:hover:bg-sky-500 rounded-lg transition-colors cursor-pointer shadow-xs"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1b2b44] hover:bg-[#243856] dark:bg-sky-600 dark:hover:bg-sky-500 rounded-md cursor-pointer"
               >
-                <Download className="h-4 w-4" />
-                <span>Unduh Laporan</span>
+                <Download className="h-3.5 w-3.5" />
+                <span>{exportFormat === 'pdf' ? 'Buka Cetak' : 'Unduh'}</span>
               </button>
             </div>
           </div>
