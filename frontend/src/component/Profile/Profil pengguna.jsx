@@ -6,9 +6,7 @@ import {
   Check,
   Info,
   Lock,
-  Shield,
   Monitor,
-  User,
   X
 } from 'lucide-react'
 
@@ -41,6 +39,7 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
   const [profileNotice, setProfileNotice] = useState(null)
   const [isLoadingProfile, setIsLoadingProfile] = useState(Boolean(user.token))
   const [isSavingProfile, setIsSavingProfile] = useState(false)
+  const [editProfileError, setEditProfileError] = useState('')
   const [isSavingPassword, setIsSavingPassword] = useState(false)
   const [showWorkInfoModal, setShowWorkInfoModal] = useState(false)
   const [isSavingWorkInfo, setIsSavingWorkInfo] = useState(false)
@@ -113,6 +112,7 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
     .toUpperCase() || 'AW'
 
   const handleOpenEdit = () => {
+    setEditProfileError('')
     setEditForm({
       ...profileData,
       phone: profileData.phone === 'Belum diisi' ? '' : profileData.phone,
@@ -126,8 +126,13 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
 
   const handleSaveProfile = async (e) => {
     e.preventDefault()
+    setEditProfileError('')
     if (!user.token) {
-      setProfileNotice({ type: 'error', message: 'Sesi login tidak ditemukan. Silakan login kembali.' })
+      setEditProfileError('Sesi login tidak ditemukan. Silakan login kembali.')
+      return
+    }
+    if (editForm.phone && editForm.phone.trim().length > 20) {
+      setEditProfileError('Nomor telepon maksimal 20 karakter.')
       return
     }
     setIsSavingProfile(true)
@@ -138,25 +143,32 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${user.token}` },
         body: JSON.stringify({
           nama_lengkap: editForm.name,
-          no_telepon: editForm.phone || null,
-          domisili: editForm.location || null,
-          jabatan: editForm.role || null,
-          cabang: editForm.mainBranch || null,
-          atasan_langsung: editForm.manager || null,
+          no_telepon: editForm.phone?.trim() || null,
+          domisili: editForm.location?.trim() || null,
+          jabatan: editForm.role?.trim() || null,
+          cabang: editForm.mainBranch?.trim() || null,
+          atasan_langsung: editForm.manager?.trim() || null,
         }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok || !payload.status || !payload.data) {
-        throw new Error(payload.message || `Profil gagal disimpan (HTTP ${response.status}).`)
+        const validationMsg = payload?.errors ? Object.values(payload.errors).flat()[0] : null
+        throw new Error(validationMsg || payload.message || `Profil gagal disimpan (HTTP ${response.status}).`)
       }
-      const nextProfile = mapApiProfile(payload.data, editForm)
+      const nextProfile = mapApiProfile(payload.data, {
+        ...profileData,
+        role: 'Belum diisi',
+        branch: 'Belum diisi',
+        mainBranch: 'Belum diisi',
+        manager: 'Belum diisi',
+      })
       setProfileData(nextProfile)
       setEditForm(nextProfile)
       onUserUpdate?.({ ...user, ...nextProfile })
       setProfileNotice({ type: 'success', message: payload.message || 'Profil berhasil disimpan ke database.' })
       setShowEditModal(false)
     } catch (error) {
-      setProfileNotice({ type: 'error', message: error.message || 'Profil gagal disimpan.' })
+      setEditProfileError(error.message || 'Profil gagal disimpan.')
     } finally {
       setIsSavingProfile(false)
     }
@@ -522,6 +534,11 @@ export default function ProfilePengguna({ user = {}, onUserUpdate }) {
             </div>
 
             <form onSubmit={handleSaveProfile} className="mt-5 space-y-4 max-h-[70vh] overflow-y-auto pr-1">
+              {editProfileError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                  {editProfileError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                   Nama Lengkap
