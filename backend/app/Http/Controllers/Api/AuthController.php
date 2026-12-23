@@ -17,11 +17,16 @@ class AuthController extends Controller
     {
         // 1. Validasi Input JSON
         $validator = Validator::make($request->all(), [
-            'nama_lengkap' => 'required|string|max:255',
-            'username'     => 'required|string|max:255|unique:users',
-            'email'        => 'required|string|email|max:255|unique:users',
-            'password'     => 'required|string|min:8',
-            'divisi'       => 'required|in:penjualan,gudang,admin',
+            'nama_lengkap'    => 'required|string|max:255',
+            'username'        => 'required|string|max:255|unique:users',
+            'email'           => 'required|string|email|max:255|unique:users',
+            'password'        => 'required|string|min:8',
+            'divisi'          => 'required|in:penjualan,gudang,admin',
+            'no_telepon'      => 'nullable|string|max:20',
+            'domisili'        => 'nullable|string|max:255',
+            'jabatan'         => 'nullable|string|max:255',
+            'cabang'          => 'nullable|string|max:255',
+            'atasan_langsung' => 'nullable|string|max:255',
         ]);
 
         if ($validator->fails()) {
@@ -34,11 +39,16 @@ class AuthController extends Controller
 
         // 2. Simpan Data ke PostgreSQL (Neon)
         $user = User::create([
-            'nama_lengkap' => $request->nama_lengkap,
-            'username'     => $request->username,
-            'email'        => $request->email,
-            'password'     => Hash::make($request->password),
-            'divisi'       => $request->divisi,
+            'nama_lengkap'    => $request->nama_lengkap,
+            'username'        => $request->username,
+            'email'           => $request->email,
+            'password'        => Hash::make($request->password),
+            'divisi'          => $request->divisi,
+            'no_telepon'      => $request->no_telepon ?: null,
+            'domisili'        => $request->domisili ?: null,
+            'jabatan'         => $request->jabatan ?: null,
+            'cabang'          => $request->cabang ?: null,
+            'atasan_langsung' => $request->atasan_langsung ?: null,
         ]);
 
         // 3. Kembalikan Respon JSON
@@ -46,11 +56,16 @@ class AuthController extends Controller
             'status'  => true,
             'message' => 'Registrasi akun pengguna berhasil',
             'data'    => [
-                'id'           => $user->id,
-                'nama_lengkap' => $user->nama_lengkap,
-                'username'     => $user->username,
-                'email'        => $user->email,
-                'divisi'       => $user->divisi,
+                'id'              => $user->id,
+                'nama_lengkap'    => $user->nama_lengkap,
+                'username'        => $user->username,
+                'email'           => $user->email,
+                'divisi'          => $user->divisi,
+                'no_telepon'      => $user->no_telepon,
+                'domisili'        => $user->domisili,
+                'jabatan'         => $user->jabatan,
+                'cabang'          => $user->cabang,
+                'atasan_langsung' => $user->atasan_langsung,
             ]
         ], 201);
     }
@@ -92,6 +107,12 @@ class AuthController extends Controller
                 'username' => $user->username,
                 'email' => $user->email,
                 'divisi' => $user->divisi,
+                'no_telepon' => $user->no_telepon,
+                'domisili' => $user->domisili,
+                'jabatan' => $user->jabatan,
+                'cabang' => $user->cabang,
+                'atasan_langsung' => $user->atasan_langsung,
+                'created_at' => $user->created_at,
             ],
             'token' => $token,
         ], 200);
