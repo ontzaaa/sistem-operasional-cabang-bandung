@@ -15,8 +15,8 @@ import logoHitamKiky from '../../assets/Images/logo hitam kiky.png'
 
 const menuItems = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'penjualan', label: 'Penjualan', icon: ShoppingCart },
   { id: 'barang', label: 'Gudang', icon: Package },
+  { id: 'penjualan', label: 'Penjualan', icon: ShoppingCart },
   { id: 'rekap insentif', label: 'Rekap Insentif', icon: ChartNoAxesCombined },
   { id: 'reminder', label: 'Reminder', icon: Bell },
   { id: 'pengaturan', label: 'Pengaturan', icon: Settings2 },
