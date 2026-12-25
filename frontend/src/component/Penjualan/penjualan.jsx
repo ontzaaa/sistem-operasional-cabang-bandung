@@ -14,13 +14,13 @@ import {
   Search,
   ChevronLeft,
   FileSpreadsheet,
-  Upload,
   CheckCircle2,
   X
 } from 'lucide-react';
 import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
 import { fetchAllPages } from '../../utils/apiPagination';
+import ReturnModal from '../common/ReturnModal';
 import {
   PENJUALAN_STATUSES,
   GUDANG_STAGES,
@@ -60,6 +60,14 @@ const getFormattedDateInfo = (dateInput = new Date()) => {
   });
 
   return { isoDate, month, detailDate };
+};
+
+const getBarangPackaging = (barang) => {
+  const packPerCarton = Number(barang?.pack_per_carton) >= 1 ? Number(barang.pack_per_carton) : 1;
+  const isiPerPack = Number(barang?.isi_per_pack) >= 1
+    ? Number(barang.isi_per_pack)
+    : Math.max(1, Number(barang?.isi_per_box) || 1);
+  return { packPerCarton, isiPerPack };
 };
 
 const mapBackendSalesOrder = (so, fallbackSalesperson = '-') => {
@@ -109,6 +117,7 @@ const mapBackendSalesOrder = (so, fallbackSalesperson = '-') => {
     detailDate: dateInfo.detailDate,
     salesman: so.user?.nama_lengkap || fallbackSalesperson || '-',
     details: details.map((detail) => ({
+      detailId: detail.id || null,
       backendBarangId: String(detail.barang_id || detail.barang?.id || ''),
       itemNo: detail.barang?.kode_barang || '-',
       itemDesc: detail.barang?.nama_barang || '-',
@@ -448,84 +457,7 @@ function CalendarFilterPopover({
   );
 }
 
-// Data awal penjualan: kolom Item No., Item Desc., Quantity, dan Carton default-nya KOSONG (belum ada isinya)
-const defaultOrders = [
-  {
-    id: 'SO-2026-005',
-    customerId: 'CUST-005',
-    customer: 'Toko Harapan Baru',
-    city: 'Surabaya',
-    invoice: 'INV-2026-005',
-    month: 'Oktober',
-    detailDate: '16 Okt 2026',
-    salesman: 'Rina Kusuma',
-    itemNo: '',
-    itemDesc: '',
-    quantity: '',
-    carton: '',
-    status: 'Pending',
-  },
-  {
-    id: 'SO-2026-004',
-    customerId: 'CUST-004',
-    customer: 'CV Makmur Sejahtera',
-    city: 'Sidoarjo',
-    invoice: 'INV-2026-004',
-    month: 'Oktober',
-    detailDate: '15 Okt 2026',
-    salesman: 'Andi Wijaya',
-    itemNo: '',
-    itemDesc: '',
-    quantity: '',
-    carton: '',
-    status: 'Selesai',
-  },
-  {
-    id: 'SO-2026-003',
-    customerId: 'CUST-003',
-    customer: 'Toko Sumber Rezeki',
-    city: 'Gresik',
-    invoice: 'INV-2026-003',
-    month: 'Oktober',
-    detailDate: '14 Okt 2026',
-    salesman: 'Doni Prasetyo',
-    itemNo: '',
-    itemDesc: '',
-    quantity: '',
-    carton: '',
-    status: 'Retur',
-  },
-  {
-    id: 'SO-2026-002',
-    customerId: 'CUST-002',
-    customer: 'UD Berkah Abadi',
-    city: 'Surabaya',
-    invoice: 'INV-2026-002',
-    month: 'Oktober',
-    detailDate: '13 Okt 2026',
-    salesman: 'Rina Kusuma',
-    itemNo: '',
-    itemDesc: '',
-    quantity: '',
-    carton: '',
-    status: 'Pending',
-  },
-  {
-    id: 'SO-2026-001',
-    customerId: 'CUST-001',
-    customer: 'Toko Maju Jaya',
-    city: 'Mojokerto',
-    invoice: 'INV-2026-001',
-    month: 'Oktober',
-    detailDate: '12 Okt 2026',
-    salesman: 'Andi Wijaya',
-    itemNo: '',
-    itemDesc: '',
-    quantity: '',
-    carton: '',
-    status: 'Selesai',
-  },
-];
+
 
 const tabs = [
   { label: 'Semua penjualan', count: 48 },
@@ -564,7 +496,7 @@ export default function PenjualanPage({
   }, [authToken, cacheKey, masterCacheStorageKey]);
 
   const [orders, setOrders] = useState(() => {
-    if (!authToken) return defaultOrders;
+    if (!authToken) return [];
     if (cachedData?.orders?.length) return cachedData.orders;
     return initialSalesOrders.map((order) => mapBackendSalesOrder(order, user?.name));
   });
@@ -580,6 +512,9 @@ export default function PenjualanPage({
   const [masterDataLoaded, setMasterDataLoaded] = useState(() => Boolean(
     cachedMasterData?.customers?.length && cachedMasterData?.barang?.length
   ));
+  const [masterDataLoading, setMasterDataLoading] = useState(false);
+  const [masterDataError, setMasterDataError] = useState('');
+  const [createOrderError, setCreateOrderError] = useState('');
   const [activeTab, setActiveTab] = useState('Semua penjualan');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDateFilter, setSelectedDateFilter] = useState('');
@@ -636,6 +571,9 @@ export default function PenjualanPage({
   });
 
   const fileInputRef = useRef(null);
+  const barangFileInputRef = useRef(null);
+  const [isImportingBarang, setIsImportingBarang] = useState(false);
+  const [returnTargetOrder, setReturnTargetOrder] = useState(null);
 
   useEffect(() => {
     if (!authToken) return;
@@ -709,23 +647,18 @@ export default function PenjualanPage({
         ''
       ).trim();
 
-      const sampleCust = defaultOrders[idx % defaultOrders.length];
-
       const customerId = String(
         getVal('Customer Id', 'Customer ID', 'CustomerId', 'ID Pelanggan', 'Cust Id', 'Cust ID') ||
-        sampleCust?.customerId ||
         `CUST-${String(idx + 1).padStart(3, '0')}`
       ).trim();
 
       const customerName = String(
         getVal('Customer Name', 'Customer', 'Nama Pelanggan', 'Toko', 'Pelanggan') ||
-        sampleCust?.customer ||
         'Cabang Bandung'
       ).trim();
 
       const city = String(
         getVal('Kota', 'City', 'Kabupaten', 'Lokasi') ||
-        sampleCust?.city ||
         'Bandung'
       ).trim();
 
@@ -746,7 +679,6 @@ export default function PenjualanPage({
 
       const salesman = String(
         getVal('Salesman', 'Salesperson', 'Sales', 'Nama Sales') ||
-        sampleCust?.salesman ||
         (idx % 2 === 0 ? 'Andi Wijaya' : 'Rina Kusuma')
       ).trim();
 
@@ -769,7 +701,6 @@ export default function PenjualanPage({
       const status = String(
         getVal('Status', 'Status Penjualan', 'Order Status') ||
         row.status ||
-        sampleCust?.status ||
         'Pending'
       ).trim();
 
@@ -877,44 +808,45 @@ export default function PenjualanPage({
     return () => controller.abort();
   }, [authToken]);
 
-  // Muat master pelanggan & barang (2000+ item) hanya saat modal Buat/Edit SO dibuka
+  // Muat master pelanggan & barang (2000+ item) saat modal Buat/Edit SO dibuka (dan retry bila sebelumnya gagal)
   useEffect(() => {
-    if (!authToken || !isCreateModalOpen || masterDataLoaded) return;
+    if (!authToken || !canEditSales || !isCreateModalOpen || masterDataLoaded) return;
     const controller = new AbortController();
     const headers = {
       Accept: 'application/json',
       Authorization: `Bearer ${authToken}`,
     };
 
+    setMasterDataLoading(true);
+    setMasterDataError('');
+
     Promise.all([
       fetch('/api/master/customers', { headers, signal: controller.signal }),
       fetch('/api/master/barang', { headers, signal: controller.signal }),
     ])
       .then(async ([custRes, brgRes]) => {
-        let nextCustomers = masterCustomers;
-        let nextBarang = masterBarang;
-        if (custRes.ok) {
-          const custPayload = await custRes.json().catch(() => ({}));
-          if (custPayload?.status && Array.isArray(custPayload.data)) {
-            nextCustomers = custPayload.data;
-            setMasterCustomers(nextCustomers);
-          }
+        const custPayload = await custRes.json().catch(() => ({}));
+        const brgPayload = await brgRes.json().catch(() => ({}));
+
+        if (!custRes.ok || !custPayload?.status || !Array.isArray(custPayload.data)) {
+          throw new Error(custPayload?.message || `Gagal memuat data pelanggan (HTTP ${custRes.status}).`);
         }
-        if (brgRes.ok) {
-          const brgPayload = await brgRes.json().catch(() => ({}));
-          if (brgPayload?.status && Array.isArray(brgPayload.data)) {
-            nextBarang = brgPayload.data;
-            setMasterBarang(nextBarang);
-          }
+        if (!brgRes.ok || !brgPayload?.status || !Array.isArray(brgPayload.data)) {
+          throw new Error(brgPayload?.message || `Gagal memuat data barang (HTTP ${brgRes.status}).`);
         }
+
+        const nextCustomers = custPayload.data;
+        const nextBarang = brgPayload.data;
+        setMasterCustomers(nextCustomers);
+        setMasterBarang(nextBarang);
+
         if (!editingOrderId && (nextCustomers.length > 0 || nextBarang.length > 0)) {
           setNewOrderForm((prev) => {
             const defaultCust = !prev.backendCustomerId ? nextCustomers[0] : null;
             const defaultBrg = !prev.backendBarangId ? nextBarang[0] : null;
             if (!defaultCust && !defaultBrg) return prev;
-            const packPerCarton = Number(defaultBrg?.pack_per_carton || 1);
-            const isiPerPack = Number(defaultBrg?.isi_per_pack || 1);
-            const cartonVal = 1;
+            const { packPerCarton, isiPerPack } = getBarangPackaging(defaultBrg);
+            const cartonVal = Math.max(1, Number(prev.carton) || 1);
             const packVal = cartonVal * packPerCarton;
             return {
               ...prev,
@@ -939,11 +871,19 @@ export default function PenjualanPage({
         setMasterDataLoaded(true);
       })
       .catch((err) => {
-        if (err?.name !== 'AbortError') console.error('Gagal memuat master data:', err);
+        if (err?.name !== 'AbortError') {
+          console.error('Gagal memuat master data:', err);
+          setMasterDataError(err.message || 'Gagal memuat data pelanggan & barang dari server.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setMasterDataLoading(false);
+        }
       });
 
     return () => controller.abort();
-  }, [authToken, isCreateModalOpen, masterDataLoaded, editingOrderId]);
+  }, [authToken, canEditSales, isCreateModalOpen, masterDataLoaded, editingOrderId]);
 
   useEffect(() => {
     if (!authToken) return undefined;
@@ -1080,23 +1020,18 @@ export default function PenjualanPage({
           '-'
         ).trim();
 
-        const sampleCust = defaultOrders[idx % defaultOrders.length];
-
         const customerId = String(
           getVal('Customer Id', 'Customer ID', 'CustomerId', 'ID Pelanggan', 'Cust Id', 'Cust ID') ||
-          sampleCust?.customerId ||
           `CUST-${String(idx + 1).padStart(3, '0')}`
         ).trim();
 
         const customerName = String(
           getVal('Customer Name', 'Customer', 'Nama Pelanggan', 'Toko', 'Pelanggan') ||
-          sampleCust?.customer ||
           'Cabang Bandung'
         ).trim();
 
         const city = String(
           getVal('Kota', 'City', 'Kabupaten', 'Lokasi') ||
-          sampleCust?.city ||
           'Bandung'
         ).trim();
 
@@ -1117,7 +1052,6 @@ export default function PenjualanPage({
 
         const salesman = String(
           getVal('Salesman', 'Salesperson', 'Sales', 'Nama Sales') ||
-          sampleCust?.salesman ||
           (idx % 2 === 0 ? 'Andi Wijaya' : 'Rina Kusuma')
         ).trim();
 
@@ -1135,7 +1069,6 @@ export default function PenjualanPage({
 
         const status = String(
           getVal('Status', 'Status Penjualan', 'Order Status') ||
-          sampleCust?.status ||
           'Pending'
         ).trim();
 
@@ -1184,6 +1117,43 @@ export default function PenjualanPage({
     }
   };
 
+  const handleBarangUpload = async (e) => {
+    if (!authToken || !canEditSales) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsImportingBarang(true);
+    setMasterDataError('');
+    setCreateOrderError('');
+    try {
+      const formData = new FormData();
+      formData.append('file_excel', file);
+      const response = await fetch('/api/import/barang', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: formData,
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload?.status) {
+        const validationMsg = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
+        throw new Error(validationMsg || payload?.error || payload?.message || 'Gagal mengimpor master barang.');
+      }
+      setMasterDataLoaded(false);
+      setImportNotification({
+        type: 'success',
+        message: payload.message || `Master barang dari "${file.name}" berhasil diimpor.`,
+      });
+      setTimeout(() => setImportNotification(null), 4000);
+    } catch (err) {
+      setCreateOrderError(err.message || 'Gagal mengimpor master barang.');
+    } finally {
+      setIsImportingBarang(false);
+      if (barangFileInputRef.current) barangFileInputRef.current.value = '';
+    }
+  };
+
   // Buka dialog Buat Baru dan auto-generate nomor SO / Customer + tanggal otomatis
   const handleOpenCreateModal = () => {
     if (!canEditSales) return;
@@ -1194,8 +1164,7 @@ export default function PenjualanPage({
     const { isoDate, month, detailDate } = getFormattedDateInfo();
     const defaultCust = masterCustomers[0] || null;
     const defaultBrg = masterBarang[0] || null;
-    const defaultPackPerCarton = Number(defaultBrg?.pack_per_carton || 1);
-    const defaultIsiPerPack = Number(defaultBrg?.isi_per_pack || 1);
+    const { packPerCarton: defaultPackPerCarton, isiPerPack: defaultIsiPerPack } = getBarangPackaging(defaultBrg);
     const defaultCarton = 1;
     const defaultPack = defaultCarton * defaultPackPerCarton;
     const defaultQty = defaultPack * defaultIsiPerPack;
@@ -1221,6 +1190,7 @@ export default function PenjualanPage({
       isiSuratJalan: '',
       status: 'Pending',
     });
+    setCreateOrderError('');
     setIsCreateModalOpen(true);
   };
 
@@ -1280,6 +1250,7 @@ export default function PenjualanPage({
       isiSuratJalan: order.isiSuratJalan || '',
       status: order.status,
     });
+    setCreateOrderError('');
     setIsCreateModalOpen(true);
   };
 
@@ -1354,23 +1325,53 @@ export default function PenjualanPage({
   const handleCreateOrder = async (e) => {
     e.preventDefault();
     if (!canEditSales || isSubmittingOrder) return;
+    setCreateOrderError('');
 
-    if (authToken && (!newOrderForm.backendCustomerId || !newOrderForm.backendBarangId)) {
-      setImportNotification({
-        type: 'error',
-        message: 'Pilih pelanggan dan barang dari data master server agar Sales Order tersimpan ke database.',
-      });
+    const matchedCustomer = newOrderForm.backendCustomerId
+      ? masterCustomers.find((c) => String(c.id) === String(newOrderForm.backendCustomerId))
+      : masterCustomers.find(
+          (c) =>
+            (newOrderForm.customerId && String(c.kode_pelanggan).toLowerCase() === newOrderForm.customerId.trim().toLowerCase()) ||
+            (newOrderForm.customer && String(c.nama_pelanggan).toLowerCase() === newOrderForm.customer.trim().toLowerCase())
+        );
+
+    const matchedBarang = newOrderForm.backendBarangId
+      ? masterBarang.find((b) => String(b.id) === String(newOrderForm.backendBarangId))
+      : masterBarang.find(
+          (b) =>
+            (newOrderForm.itemNo && String(b.kode_barang).toLowerCase() === newOrderForm.itemNo.trim().toLowerCase()) ||
+            (newOrderForm.itemDesc && String(b.nama_barang).toLowerCase() === newOrderForm.itemDesc.trim().toLowerCase())
+        );
+
+    const resolvedCustomerId = newOrderForm.backendCustomerId || (matchedCustomer ? String(matchedCustomer.id) : '');
+    const resolvedBarangId = newOrderForm.backendBarangId || (matchedBarang ? String(matchedBarang.id) : '');
+
+    if (authToken && (!resolvedCustomerId || !resolvedBarangId)) {
+      const detailMessage = masterDataLoading
+        ? 'Data pelanggan & barang masih dimuat dari server. Tunggu sebentar lalu coba simpan kembali.'
+        : masterCustomers.length === 0
+          ? 'Data master pelanggan di database masih kosong. Silakan klik "Tambah pelanggan" terlebih dahulu.'
+          : masterBarang.length === 0
+            ? 'Data master barang di database masih kosong atau gagal dimuat. Pastikan seeder/import barang sudah ada di server.'
+            : 'Pilih pelanggan dan barang dari daftar dropdown agar Sales Order tersimpan ke database.';
+      setCreateOrderError(detailMessage);
       return;
     }
 
     if (authToken) {
+      const selectedBrg = matchedBarang || masterBarang.find((b) => String(b.id) === String(resolvedBarangId));
+      const effectiveHarga = newOrderForm.harga !== '' ? Number(newOrderForm.harga) : Number(selectedBrg?.harga || 0);
+      if (!(effectiveHarga > 0)) {
+        setCreateOrderError('Harga barang di master belum tersedia. Isi kolom Item Price / PCS (> 0) agar Sales Order bisa disimpan.');
+        return;
+      }
+
       setIsSubmittingOrder(true);
       try {
         const requestedInitialStatus = newOrderForm.status || 'Pending';
-        const selectedBrg = masterBarang.find((b) => String(b.id) === String(newOrderForm.backendBarangId));
         const cartonVal = Math.max(1, Number(newOrderForm.carton) || 1);
-        const packPerCarton = Number(selectedBrg?.pack_per_carton || 1);
-        const packVal = newOrderForm.pack !== '' ? Number(newOrderForm.pack) : cartonVal * packPerCarton;
+        const { packPerCarton } = getBarangPackaging(selectedBrg);
+        const packVal = cartonVal * packPerCarton;
 
         const keteranganValue = serializeSuratJalanNotes(
           newOrderForm.noSuratJalan,
@@ -1379,11 +1380,11 @@ export default function PenjualanPage({
 
         const bodyPayload = {
           tanggal_so: newOrderForm.rawDate,
-          customer_id: Number(newOrderForm.backendCustomerId),
+          customer_id: Number(resolvedCustomerId),
           ...(keteranganValue ? { keterangan: keteranganValue } : {}),
           details: [
             {
-              barang_id: Number(newOrderForm.backendBarangId),
+              barang_id: Number(resolvedBarangId),
               carton: cartonVal,
               pack: packVal,
               ...(newOrderForm.harga !== '' && Number(newOrderForm.harga) > 0
@@ -1412,8 +1413,46 @@ export default function PenjualanPage({
           throw new Error(validationMsg || payload.message || 'Gagal menyimpan Sales Order ke server.');
         }
 
-        const backendOrder = mapBackendSalesOrder(payload.data);
-        const mappedOrder = isEditing
+        let finalOrderPayload = payload.data;
+        let initialStatusSynced = true;
+        if (!isEditing && requestedInitialStatus !== 'Pending' && payload.data?.id) {
+          if (requestedInitialStatus === 'Batal') {
+            const cancelRes = await fetch(`/api/sales-orders/${payload.data.id}/cancel`, {
+              method: 'PATCH',
+              headers: {
+                Accept: 'application/json',
+                Authorization: `Bearer ${authToken}`,
+              },
+            });
+            const cancelPayload = await cancelRes.json().catch(() => ({}));
+            if (cancelRes.ok && cancelPayload?.status && cancelPayload?.data) {
+              finalOrderPayload = cancelPayload.data;
+            } else {
+              initialStatusSynced = false;
+            }
+          } else if (requestedInitialStatus !== 'Retur') {
+            const statusRes = await fetch(`/api/sales-orders/${payload.data.id}/status`, {
+              method: 'PATCH',
+              headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authToken}`,
+              },
+              body: JSON.stringify({ status: requestedInitialStatus }),
+            });
+            const statusPayload = await statusRes.json().catch(() => ({}));
+            if (statusRes.ok && statusPayload?.status && statusPayload?.data) {
+              finalOrderPayload = statusPayload.data;
+            } else {
+              initialStatusSynced = false;
+            }
+          } else {
+            initialStatusSynced = false;
+          }
+        }
+
+        const backendOrder = mapBackendSalesOrder(finalOrderPayload, user?.name);
+        const mappedOrder = isEditing || initialStatusSynced
           ? backendOrder
           : {
               ...backendOrder,
@@ -1423,17 +1462,30 @@ export default function PenjualanPage({
                 : requestedInitialStatus === 'Terkirim (Belum Lunas)'
                   ? { paymentStatus: 'Belum_Lunas' }
                   : {}),
-              ...(requestedInitialStatus !== backendOrder.status ? { frontendStatusOnly: true } : {}),
+              frontendStatusOnly: true,
             };
         if (!isEditing && mappedOrder.frontendStatusOnly && mappedOrder.backendId) {
           frontendStatusOverrides.set(`${cacheKey}:${mappedOrder.backendId}`, requestedInitialStatus);
         }
-        setOrders((prev) => isEditing
-          ? prev.map((order) => String(order.backendId) === editingOrderId ? mappedOrder : order)
-          : [mappedOrder, ...prev])
+        setOrders((prev) => {
+          const nextOrders = isEditing
+            ? prev.map((order) => String(order.backendId) === editingOrderId ? mappedOrder : order)
+            : [mappedOrder, ...prev];
+          const cacheData = { orders: nextOrders };
+          salesDataCache.set(cacheKey, cacheData);
+          try {
+            writePersistentCache(cacheStorageKey, cacheData);
+          } catch (cacheErr) {
+            console.error('Gagal memperbarui cache Penjualan:', cacheErr);
+          }
+          return nextOrders;
+        });
+        setSalesOrdersLoading(false);
         window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
         setActiveTab('Semua penjualan');
         setSelectedDateFilter('');
+        setSalespersonFilter('Semua');
+        setWarehouseStatusFilter('Semua');
         setSearchQuery('');
         setCurrentPage(1);
         setIsCreateModalOpen(false);
@@ -1442,14 +1494,14 @@ export default function PenjualanPage({
           type: 'success',
           message: isEditing
             ? `Sales order "${mappedOrder.invoice}" berhasil diperbarui di database.`
-            : requestedInitialStatus === 'Pending'
+            : initialStatusSynced
               ? `Sales order "${mappedOrder.invoice}" (${mappedOrder.customer}) berhasil disimpan ke database!`
-              : `Sales order "${mappedOrder.invoice}" tersimpan. Status ${requestedInitialStatus} hanya diperbarui di frontend, belum disimpan ke database.`,
+              : `Sales order "${mappedOrder.invoice}" tersimpan. Status ${requestedInitialStatus} hanya diperbarui di frontend.`,
         });
         setTimeout(() => setImportNotification(null), 4000);
         return;
       } catch (err) {
-        alert(err.message || 'Gagal menyimpan Sales Order ke server.');
+        setCreateOrderError(err.message || 'Gagal menyimpan Sales Order ke server.');
         return;
       } finally {
         setIsSubmittingOrder(false);
@@ -1480,6 +1532,7 @@ export default function PenjualanPage({
       customer: newOrderForm.customer.trim(),
       city: newOrderForm.city.trim() || 'Bandung',
       invoice: newOrderForm.invoice.trim() || `SO-2026-${Date.now().toString().slice(-4)}`,
+      rawDate: todayInfo.isoDate,
       month: newOrderForm.month.trim() || todayInfo.month,
       detailDate: newOrderForm.detailDate.trim() || todayInfo.detailDate,
       salesman: newOrderForm.salesman.trim() || user?.name || 'Andi Wijaya',
@@ -1497,6 +1550,8 @@ export default function PenjualanPage({
     setOrders(updated);
     setActiveTab('Semua penjualan');
     setSelectedDateFilter('');
+    setSalespersonFilter('Semua');
+    setWarehouseStatusFilter('Semua');
     setSearchQuery('');
     setCurrentPage(1);
     setIsCreateModalOpen(false);
@@ -1515,10 +1570,49 @@ export default function PenjualanPage({
     setTimeout(() => setImportNotification(null), 4000);
   };
 
+  const applyLocalReturnStatus = (targetOrder, returnSummary) => {
+    if (!targetOrder) return;
+    const totalReturned = (returnSummary?.items || []).reduce(
+      (sum, item) => sum + Number(item.quantity_layak_pcs || 0) + Number(item.quantity_rusak_pcs || 0),
+      0
+    );
+    const updated = orders.map((item) => {
+      if (item.invoice !== targetOrder.invoice) return item;
+      return {
+        ...item,
+        status: 'Retur',
+        ...(authToken ? { frontendStatusOnly: true } : {}),
+      };
+    });
+    if (authToken && targetOrder.backendId) {
+      frontendStatusOverrides.set(`${cacheKey}:${targetOrder.backendId}`, 'Retur');
+    }
+    setOrders(updated);
+    if (!authToken) {
+      try {
+        localStorage.setItem('kiky_excel_penjualan', JSON.stringify(updated));
+        window.dispatchEvent(new CustomEvent('kiky-excel-imported', { detail: updated }));
+      } catch (error) {
+        console.error('Gagal menyimpan retur frontend:', error);
+      }
+    }
+    setReturnTargetOrder(null);
+    setImportNotification({
+      type: 'success',
+      message: `Retur ${targetOrder.invoice} (${totalReturned} pcs) dicatat di tampilan frontend.`,
+    });
+    setTimeout(() => setImportNotification(null), 4000);
+  };
+
   // Mengubah status di Penjualan; aksi Batal ke backend disinkronkan via endpoint cancel.
   const handleStatusChange = async (invoice, nextStatus) => {
     if (!canEditSales) return;
     const targetOrder = orders.find((item) => item.invoice === invoice);
+
+    if (nextStatus === 'Retur' && targetOrder) {
+      setReturnTargetOrder(targetOrder);
+      return;
+    }
 
     if (authToken && nextStatus === 'Batal' && targetOrder?.backendId) {
       try {
@@ -1546,6 +1640,53 @@ export default function PenjualanPage({
         });
       }
       setTimeout(() => setImportNotification(null), 5000);
+      return;
+    }
+
+    if (authToken && targetOrder?.backendId) {
+      try {
+        const response = await fetch(`/api/sales-orders/${targetOrder.backendId}/status`, {
+          method: 'PATCH',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ status: nextStatus }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.status || !payload.data) {
+          const validationMsg = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
+          throw new Error(validationMsg || payload?.message || `Gagal mengubah status ${invoice}.`);
+        }
+
+        frontendStatusOverrides.delete(`${cacheKey}:${targetOrder.backendId}`);
+        const mappedOrder = mapBackendSalesOrder(payload.data, user?.name);
+        setOrders((prev) => {
+          const nextOrders = prev.map((item) =>
+            String(item.backendId) === String(targetOrder.backendId) ? mappedOrder : item
+          );
+          const cacheData = { orders: nextOrders };
+          salesDataCache.set(cacheKey, cacheData);
+          try {
+            writePersistentCache(cacheStorageKey, cacheData);
+          } catch (cacheErr) {
+            console.error('Gagal memperbarui cache Penjualan:', cacheErr);
+          }
+          return nextOrders;
+        });
+        window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
+        setImportNotification({
+          type: 'success',
+          message: `Status ${invoice} berhasil disimpan ke database (${mappedOrder.status}).`,
+        });
+      } catch (error) {
+        setImportNotification({
+          type: 'error',
+          message: error.message || `Gagal memperbarui status Sales Order ${invoice}.`,
+        });
+      }
+      setTimeout(() => setImportNotification(null), 4000);
       return;
     }
 
@@ -1769,6 +1910,13 @@ export default function PenjualanPage({
         type="file"
         accept=".xlsx, .xls, .csv"
         onChange={handleFileUpload}
+        className="hidden"
+      />
+      <input
+        ref={barangFileInputRef}
+        type="file"
+        accept=".xlsx, .xls, .csv"
+        onChange={handleBarangUpload}
         className="hidden"
       />
       {/* Top Navbar */}
@@ -2152,13 +2300,13 @@ export default function PenjualanPage({
                   <th className="py-3 px-3 whitespace-nowrap">Detail Date</th>
                   <th className="py-3 px-3 whitespace-nowrap">Salesman</th>
                   <th className="py-3 px-3 whitespace-nowrap">Item No.</th>
-                  <th className="py-3 px-3 whitespace-nowrap min-w-[200px]">Item Desc.</th>
+                  <th className="py-3 px-3 whitespace-nowrap min-w-[130px]">Item Desc.</th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">Quantity</th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">Carton</th>
                   <th className="py-3 px-3 text-right whitespace-nowrap">Pack</th>
-                  <th className="py-3 px-3 text-right whitespace-nowrap">Nama Sales</th>
+                  <th className="py-3 px-3 whitespace-nowrap">Nama Sales</th>
                   <th className="py-3 px-3 whitespace-nowrap">No. Surat Jalan</th>
-                  <th className="py-3 px-3 whitespace-nowrap min-w-[200px]">Isi Surat Jalan</th>
+                  <th className="py-3 px-3 whitespace-nowrap min-w-[150px]">Isi Surat Jalan</th>
                   <th className="py-3 pl-3 pr-5 whitespace-nowrap">Status</th>
                 </tr>
               </thead>
@@ -2167,7 +2315,7 @@ export default function PenjualanPage({
                   paginatedOrders.map((order, idx) => (
                     <tr
                       key={`${order.invoice}-${idx}`}
-                      className="hover:bg-slate-50/70 transition"
+                      className="hover:bg-slate-50/70 transition align-top"
                     >
                       {/* Customer Id */}
                       <td className="py-3.5 pl-5 pr-3 font-mono font-bold text-slate-900 whitespace-nowrap">
@@ -2213,26 +2361,56 @@ export default function PenjualanPage({
 
                       {/* Item No. */}
                       <td className="py-3.5 px-3 whitespace-nowrap">
-                        {order.itemNo && order.itemNo !== '-' ? (
-                          <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-slate-900 text-white">
-                            {order.itemNo}
-                          </span>
-                        ) : (
-                          <span className="text-slate-300 font-mono text-xs">-</span>
-                        )}
+                        {(() => {
+                          const firstCode = order.details?.[0]?.itemNo || (order.itemNo && order.itemNo !== '-' ? String(order.itemNo).split(',')[0].trim() : '');
+                          const extraCount = order.details?.length > 1 ? order.details.length - 1 : 0;
+                          if (!firstCode || firstCode === '-') {
+                            return <span className="text-slate-300 font-mono text-xs">-</span>;
+                          }
+                          return (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-slate-900 text-white">
+                                {firstCode}
+                              </span>
+                              {extraCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDetailModal(order)}
+                                  className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold cursor-pointer"
+                                  title="Lihat seluruh barang di detail Sales Order"
+                                >
+                                  +{extraCount}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
-                      {/* Item Desc. — seluruh detail barang dalam satu Sales Order */}
-                      <td className="py-3.5 px-3 min-w-[220px]">
+                      {/* Item Desc. — ringkas item pertama + tautan detail jika > 1 barang */}
+                      <td className="py-3.5 px-3 min-w-[160px] max-w-[240px]">
                         {order.details?.length ? (
-                          <div className="space-y-2">
-                            {order.details.map((detail, index) => (
-                              <div key={`${order.invoice}-detail-${index}`} className="border-b border-slate-100 pb-1.5 last:border-0 last:pb-0">
-                                <div className="font-semibold text-slate-800">{detail.itemDesc}</div>
-                                <div className="mt-0.5 text-[10px] text-slate-500">{detail.itemNo} · {Number(detail.quantity).toLocaleString('id-ID')} pcs · {Number(detail.carton).toLocaleString('id-ID')} carton · {Number(detail.pack).toLocaleString('id-ID')} pack</div>
-                              </div>
-                            ))}
+                          <div>
+                            <div className="font-semibold text-slate-800 truncate" title={order.details[0].itemDesc}>
+                              {order.details[0].itemDesc}
+                            </div>
+                            <div className="mt-0.5 text-[10px] text-slate-500">
+                              {order.details[0].itemNo} · {Number(order.details[0].quantity).toLocaleString('id-ID')} pcs · {Number(order.details[0].carton).toLocaleString('id-ID')} carton · {Number(order.details[0].pack).toLocaleString('id-ID')} pack
+                            </div>
+                            {order.details.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenDetailModal(order)}
+                                className="mt-1 text-[10px] font-semibold text-sky-700 hover:underline cursor-pointer"
+                              >
+                                +{order.details.length - 1} item lainnya (lihat detail)
+                              </button>
+                            )}
                           </div>
-                        ) : order.itemDesc && order.itemDesc !== '-' ? <span className="font-semibold text-slate-800">{order.itemDesc}</span> : <span className="text-slate-400 text-xs italic font-normal">Kosong (belum ada isinya)</span>}
+                        ) : order.itemDesc && order.itemDesc !== '-' ? (
+                          <span className="font-semibold text-slate-800">{order.itemDesc}</span>
+                        ) : (
+                          <span className="text-slate-400 text-xs italic font-normal">Kosong (belum ada isinya)</span>
+                        )}
                       </td>
 
                       {/* Quantity */}
@@ -2257,7 +2435,7 @@ export default function PenjualanPage({
                       <td className="py-3.5 px-3 text-right font-semibold text-slate-700 whitespace-nowrap">
                         {order.pack && Number(order.pack) > 0 ? Number(order.pack).toLocaleString('id-ID') : '-'}
                       </td>
-                      <td className="py-3.5 px-3 text-right text-slate-600 whitespace-nowrap">
+                      <td className="py-3.5 px-3 text-slate-600 whitespace-nowrap">
                         {order.salesman}
                       </td>
 
@@ -2271,7 +2449,7 @@ export default function PenjualanPage({
                       </td>
 
                       {/* Isi Surat Jalan */}
-                      <td className="py-3.5 px-3 text-slate-600 min-w-[200px] max-w-[280px]">
+                      <td className="py-3.5 px-3 text-slate-600 min-w-[150px] max-w-[260px]">
                         {order.isiSuratJalan ? (
                           <p className="text-xs text-slate-700 whitespace-pre-line break-words">
                             {order.isiSuratJalan}
@@ -2340,7 +2518,9 @@ export default function PenjualanPage({
                     <td colSpan={16} className="py-12 text-center text-xs text-slate-400">
                       {salesOrdersLoading
                         ? 'Sedang memuat Sales Order dari database...'
-                        : `Tidak ada data penjualan yang cocok dengan pencarian "${searchQuery}".`}
+                        : searchQuery.trim()
+                          ? `Tidak ada data penjualan yang cocok dengan pencarian "${searchQuery}".`
+                          : 'Belum ada data penjualan yang sesuai filter atau tersimpan.'}
                     </td>
                   </tr>
                 )}
@@ -2439,7 +2619,8 @@ export default function PenjualanPage({
             </div>
 
             {/* Modal Form */}
-            <form onSubmit={handleCreateOrder} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4 text-xs">
+            <form onSubmit={handleCreateOrder} className="flex-1 flex flex-col overflow-hidden text-xs">
+              <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {/* Customer ID */}
                 <div>
@@ -2449,7 +2630,23 @@ export default function PenjualanPage({
                   <input
                     type="text"
                     value={newOrderForm.customerId}
-                    onChange={(e) => setNewOrderForm({ ...newOrderForm, customerId: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const matched = masterCustomers.find(
+                        (c) => String(c.kode_pelanggan).toLowerCase() === val.trim().toLowerCase()
+                      );
+                      setNewOrderForm({
+                        ...newOrderForm,
+                        customerId: val,
+                        ...(matched
+                          ? {
+                              backendCustomerId: String(matched.id),
+                              customer: matched.nama_pelanggan,
+                              city: matched.kota || 'Bandung',
+                            }
+                          : { backendCustomerId: '' }),
+                      });
+                    }}
                     placeholder="Contoh: CUST-006"
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
                   />
@@ -2681,7 +2878,7 @@ export default function PenjualanPage({
                     </select>
                     {authToken && !editingOrderId && (
                       <p className="mt-1 text-[10px] text-slate-500">
-                        Status pilihan hanya ditampilkan di frontend dan belum disimpan ke database.
+                        Status awal akan disimpan ke database (kecuali Retur dicatat setelah order dibuat).
                       </p>
                     )}
                   </div>
@@ -2695,7 +2892,29 @@ export default function PenjualanPage({
                   <input
                     type="text"
                     value={newOrderForm.itemNo}
-                    onChange={(e) => setNewOrderForm({ ...newOrderForm, itemNo: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const matched = masterBarang.find(
+                        (b) => String(b.kode_barang).toLowerCase() === val.trim().toLowerCase()
+                      );
+                      if (matched) {
+                        const cartonVal = Math.max(1, Number(newOrderForm.carton) || 1);
+                        const { packPerCarton, isiPerPack } = getBarangPackaging(matched);
+                        const nextPack = cartonVal * packPerCarton;
+                        setNewOrderForm({
+                          ...newOrderForm,
+                          backendBarangId: String(matched.id),
+                          itemNo: val,
+                          itemDesc: matched.nama_barang || '',
+                          harga: matched.harga ? String(matched.harga) : '',
+                          carton: String(cartonVal),
+                          pack: String(nextPack),
+                          quantity: String(nextPack * isiPerPack),
+                        });
+                      } else {
+                        setNewOrderForm({ ...newOrderForm, itemNo: val, backendBarangId: '' });
+                      }
+                    }}
                     placeholder="Contoh: AA627222B"
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
                   />
@@ -2713,8 +2932,7 @@ export default function PenjualanPage({
                       onChange={(e) => {
                         const brg = masterBarang.find((b) => String(b.id) === e.target.value);
                         const cartonVal = Math.max(1, Number(newOrderForm.carton) || 1);
-                        const packPerCarton = Number(brg?.pack_per_carton || 1);
-                        const isiPerPack = Number(brg?.isi_per_pack || 1);
+                        const { packPerCarton, isiPerPack } = getBarangPackaging(brg);
                         const nextPack = cartonVal * packPerCarton;
                         const nextQty = nextPack * isiPerPack;
                         setNewOrderForm({
@@ -2786,8 +3004,9 @@ export default function PenjualanPage({
                       const selectedBrg = masterBarang.find((b) => String(b.id) === String(newOrderForm.backendBarangId));
                       if (selectedBrg && nextCartonStr !== '') {
                         const c = Math.max(1, Number(nextCartonStr) || 1);
-                        const p = c * Number(selectedBrg.pack_per_carton || 1);
-                        const q = p * Number(selectedBrg.isi_per_pack || 1);
+                        const { packPerCarton, isiPerPack } = getBarangPackaging(selectedBrg);
+                        const p = c * packPerCarton;
+                        const q = p * isiPerPack;
                         setNewOrderForm({
                           ...newOrderForm,
                           carton: nextCartonStr,
@@ -2843,24 +3062,68 @@ export default function PenjualanPage({
                   />
                 </div>
               </div>
+              </div>
 
-              {/* Modal Footer Actions */}
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setIsCreateModalOpen(false)}
-                  disabled={isSubmittingOrder}
-                  className="px-4 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-semibold cursor-pointer transition shadow-2xs disabled:opacity-50"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingOrder}
-                  className="px-4 py-2 bg-[#1B2A4A] text-white hover:bg-[#142038] rounded-xl text-xs font-semibold cursor-pointer transition shadow-sm disabled:opacity-60"
-                >
-                  {isSubmittingOrder ? 'Menyimpan...' : editingOrderId ? 'Simpan Perubahan' : 'Simpan Sales Order'}
-                </button>
+              {/* Status/Error Banner & Modal Footer Actions (selalu terlihat tanpa scroll) */}
+              <div className="px-5 sm:px-6 py-3.5 bg-slate-50/80 border-t border-slate-200 space-y-2.5">
+                {authToken && masterDataLoading && (
+                  <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-700">
+                    Memuat daftar pelanggan &amp; barang dari database...
+                  </div>
+                )}
+                {authToken && masterDataError && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    <span>{masterDataError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setMasterDataLoaded(false)}
+                      className="shrink-0 font-semibold underline cursor-pointer"
+                    >
+                      Muat Ulang
+                    </button>
+                  </div>
+                )}
+                {authToken && !masterDataLoading && !masterDataError && masterBarang.length === 0 && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <span>Data master barang di database masih kosong.</span>
+                    <button
+                      type="button"
+                      disabled={isImportingBarang}
+                      onClick={() => barangFileInputRef.current?.click()}
+                      className="shrink-0 font-semibold text-amber-900 underline cursor-pointer disabled:opacity-60"
+                    >
+                      {isImportingBarang ? 'Mengimpor...' : 'Import Master Barang'}
+                    </button>
+                  </div>
+                )}
+                {createOrderError && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                    {createOrderError}
+                  </div>
+                )}
+                <div className="flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setIsCreateModalOpen(false)}
+                    disabled={isSubmittingOrder}
+                    className="px-4 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-semibold cursor-pointer transition shadow-2xs disabled:opacity-50"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingOrder || (authToken && masterDataLoading)}
+                    className="px-4 py-2 bg-[#1B2A4A] text-white hover:bg-[#142038] rounded-xl text-xs font-semibold cursor-pointer transition shadow-sm disabled:opacity-60"
+                  >
+                    {isSubmittingOrder
+                      ? 'Menyimpan...'
+                      : authToken && masterDataLoading
+                        ? 'Memuat master...'
+                        : editingOrderId
+                          ? 'Simpan Perubahan'
+                          : 'Simpan Sales Order'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -2960,6 +3223,19 @@ export default function PenjualanPage({
               )}
             </div>
             <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
+              {canEditSales && detailOrder.status !== 'Batal' && detailOrder.backendStatus !== 'Cancelled' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailOrder;
+                    setDetailOrder(null);
+                    setReturnTargetOrder(target);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 cursor-pointer"
+                >
+                  Catat Retur
+                </button>
+              )}
               {canEditSales && detailOrder.backendStatus === 'Submitted' && detailOrder.details?.length === 1 && (
                 <button
                   type="button"
@@ -2983,6 +3259,35 @@ export default function PenjualanPage({
             </div>
           </div>
         </div>
+      )}
+
+      {canEditSales && returnTargetOrder && (
+        <ReturnModal
+          salesOrderId={returnTargetOrder.backendId}
+          orderLabel={`${returnTargetOrder.invoice} · ${returnTargetOrder.customer}`}
+          token={authToken}
+          fallbackItems={(returnTargetOrder.details?.length
+            ? returnTargetOrder.details
+            : [{
+                kode_barang: returnTargetOrder.itemNo || '-',
+                nama_barang: returnTargetOrder.itemDesc || 'Barang pesanan',
+                quantity: Number(returnTargetOrder.quantity) || 0,
+              }]
+          ).map((d, idx) => ({
+            detail_id: d.detailId || d.backendBarangId || idx + 1,
+            kode_barang: d.itemNo || d.kode_barang || '-',
+            nama_barang: d.itemDesc || d.nama_barang || 'Barang',
+            remaining_quantity_pcs: Number(d.quantity) || 0,
+          }))}
+          onClose={() => setReturnTargetOrder(null)}
+          onSaved={async (message) => {
+            setReturnTargetOrder(null);
+            await fetchBackendSalesOrders().catch(() => {});
+            setImportNotification({ type: 'success', message });
+            setTimeout(() => setImportNotification(null), 4000);
+          }}
+          onLocalFallbackSave={(summary) => applyLocalReturnStatus(returnTargetOrder, summary)}
+        />
       )}
     </div>
   );
