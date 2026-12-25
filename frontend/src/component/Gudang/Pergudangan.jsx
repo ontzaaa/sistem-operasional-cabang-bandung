@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   PanelLeft,
   ChevronRight,
@@ -7,7 +7,6 @@ import {
   FileSpreadsheet,
   Upload,
   Printer,
-  AlertTriangle,
   Search,
   Package,
   Truck,
@@ -24,6 +23,7 @@ import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
 import { fetchAllPages } from '../../utils/apiPagination';
 import { dataBarangSample } from './dataBarangSample';
+import ReturnModal from '../common/ReturnModal';
 import {
   PENJUALAN_STATUSES,
   getWarehouseStatusFromSalesOrder,
@@ -147,6 +147,7 @@ const formatWarehouseDate = (value) => {
 
 const extractOrderItems = (details = []) =>
   details.map((detail) => ({
+    detail_id: detail?.id || null,
     kode_barang: detail?.barang?.kode_barang || detail?.kode_barang || detail?.itemNo || '-',
     nama_barang: detail?.barang?.nama_barang || detail?.nama_barang || detail?.itemDesc || '-',
     lokasi_rak: detail?.barang?.lokasi_rak || '-',
@@ -510,6 +511,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
   }, [warehouseCacheKey, warehouseStorageKey]);
   const [processingOrderId, setProcessingOrderId] = useState(null);
   const [selectedOrder, setSelectedOrder] = useState(null);
+  const [returnTargetOrder, setReturnTargetOrder] = useState(null);
   const [showPickingModal, setShowPickingModal] = useState(false);
 
   const [dataBarang, setDataBarang] = useState(dataBarangSample);
@@ -1980,6 +1982,20 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                   <span>{suratJalanLoading ? 'Memuat...' : 'Surat Jalan'}</span>
                 </button>
               )}
+              {canManageWarehouse && !['Batal', 'Retur'].includes(selectedOrder.stage) && selectedOrder.backendStatus !== 'Cancelled' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedOrder;
+                    setSelectedOrder(null);
+                    setReturnTargetOrder(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/40 text-xs font-semibold text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-900/40 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Catat Retur</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedOrder(null)}
@@ -2365,6 +2381,59 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
             </form>
           </div>
         </div>
+      )}
+
+      {canManageWarehouse && returnTargetOrder && (
+        <ReturnModal
+          salesOrderId={returnTargetOrder.backendSalesOrderId}
+          orderLabel={`${returnTargetOrder.id} · ${returnTargetOrder.customer}`}
+          token={user?.token}
+          fallbackItems={(returnTargetOrder.items?.length
+            ? returnTargetOrder.items
+            : [{
+                kode_barang: returnTargetOrder.itemNo || '-',
+                nama_barang: returnTargetOrder.itemDesc || 'Barang pesanan',
+                quantity: Number(returnTargetOrder.quantity) || 0,
+              }]
+          ).map((item, idx) => ({
+            detail_id: item.detail_id || idx + 1,
+            kode_barang: item.kode_barang || '-',
+            nama_barang: item.nama_barang || 'Barang',
+            remaining_quantity_pcs: Number(item.quantity) || 0,
+          }))}
+          onClose={() => setReturnTargetOrder(null)}
+          onSaved={async (message) => {
+            setReturnTargetOrder(null);
+            window.dispatchEvent(new CustomEvent('kiky-warehouse-updated'));
+            showToast('success', message);
+          }}
+          onLocalFallbackSave={(summary) => {
+            const target = returnTargetOrder;
+            const totalReturned = (summary?.items || []).reduce(
+              (sum, item) => sum + Number(item.quantity_layak_pcs || 0) + Number(item.quantity_rusak_pcs || 0),
+              0
+            );
+            setOrders((previous) => {
+              const next = previous.map((ord) => (
+                ord.id === target.id
+                  ? {
+                      ...ord,
+                      stage: 'Retur',
+                      status: 'Retur',
+                      statusSub: 'Retur dicatat',
+                      progressTitle: `${totalReturned} pcs retur`,
+                      progressSub: summary?.note || ord.progressSub,
+                      scheduleType: 'overdue',
+                    }
+                  : ord
+              ));
+              if (usesApi) persistWarehouseCache(next);
+              return next;
+            });
+            setReturnTargetOrder(null);
+            showToast('success', `Retur ${target.id} (${totalReturned} pcs) dicatat di tampilan frontend.`);
+          }}
+        />
       )}
     </div>
   );
