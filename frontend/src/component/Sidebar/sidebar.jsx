@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   LayoutDashboard,
   Package,
@@ -13,14 +13,27 @@ import {
 } from 'lucide-react'
 import logoHitamKiky from '../../assets/Images/logo hitam kiky.png'
 
-const menuItems = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'barang', label: 'Gudang', icon: Package },
-  { id: 'penjualan', label: 'Penjualan', icon: ShoppingCart },
-  { id: 'rekap insentif', label: 'Rekap Insentif', icon: ChartNoAxesCombined },
-  { id: 'reminder', label: 'Reminder', icon: Bell },
-  { id: 'pengaturan', label: 'Pengaturan', icon: Settings2 },
+const navGroups = [
+  {
+    title: 'Operasional',
+    items: [
+      { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+      { id: 'barang', label: 'Gudang', icon: Package },
+      { id: 'penjualan', label: 'Penjualan', icon: ShoppingCart },
+      { id: 'rekap insentif', label: 'Rekap Insentif', icon: ChartNoAxesCombined },
+      { id: 'reminder', label: 'Reminder', icon: Bell },
+    ],
+  },
+  {
+    title: 'Sistem',
+    items: [
+      { id: 'pengaturan', label: 'Pengaturan', icon: Settings2 },
+    ],
+  },
 ]
+
+const focusRingClass =
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f2b48] dark:focus-visible:outline-sky-400'
 
 export default function Sidebar({
   activeMenu = 'dashboard',
@@ -40,162 +53,201 @@ export default function Sidebar({
     .join('')
     .toUpperCase() || 'U'
 
+  useEffect(() => {
+    if (!mobileOpen) return undefined
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        onCloseMobile?.()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [mobileOpen, onCloseMobile])
+
   const handleMenuClick = (id) => {
     onSelectMenu?.(id)
     onCloseMobile?.()
   }
 
-  const renderNavContent = (isMobile = false) => (
-    <div className="flex flex-col justify-between h-full">
-      <div>
-        {/* Brand Header */}
-        <div className={`flex h-[76px] items-center border-b border-slate-200 dark:border-slate-800 ${(!isMobile && collapsed) ? 'justify-center px-2' : 'justify-between px-4'}`}>
-          <div className="flex items-center gap-3">
-            <div className={`flex shrink-0 items-center justify-center rounded-xl bg-black shadow-xs border border-neutral-900/10 overflow-hidden transition-all ${(!isMobile && collapsed) ? 'h-9 w-12 px-1' : 'h-10 w-[64px] px-1.5'}`}>
-              <img
-                src={logoHitamKiky}
-                alt="Logo KIKY"
-                className="h-full w-full object-contain"
-              />
-            </div>
-            {(isMobile || !collapsed) && (
-              <div className="min-w-0">
-                <p className="text-[14px] font-bold tracking-tight text-[#0f2b48] dark:text-sky-400 leading-tight">
-                  PT SOLO MURNI
-                </p>
-                <p className="mt-0.5 truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  Cabang Bandung
-                </p>
+  const renderNavContent = (isMobile = false) => {
+    const isCompact = !isMobile && collapsed
+
+    return (
+      <div className="flex flex-col justify-between h-full">
+        <div className="flex-1 overflow-y-auto">
+          <div
+            className={`flex items-center border-b border-slate-100 dark:border-slate-800/80 ${
+              isCompact ? 'flex-col gap-2 py-3.5 px-2' : 'h-[72px] justify-between px-4'
+            }`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={`flex shrink-0 items-center justify-center rounded-lg bg-black overflow-hidden transition-all motion-reduce:transition-none ${
+                  isCompact ? 'h-9 w-12 px-1' : 'h-9 w-[58px] px-1.5'
+                }`}
+              >
+                <img
+                  src={logoHitamKiky}
+                  alt="Logo KIKY"
+                  width={58}
+                  height={36}
+                  className="h-full w-full object-contain"
+                />
               </div>
+              {!isCompact && (
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold tracking-tight text-[#0f2b48] dark:text-white leading-tight">
+                    PT SOLO MURNI
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    Cabang Bandung
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {isMobile ? (
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors motion-reduce:transition-none cursor-pointer ${focusRingClass}`}
+                aria-label="Tutup menu"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setCollapsed((value) => !value)}
+                aria-expanded={!collapsed}
+                aria-label={collapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
+                title={collapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
+                className={`flex shrink-0 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors motion-reduce:transition-none ${
+                  isCompact ? 'h-9 w-12' : 'h-9 w-9'
+                } ${focusRingClass}`}
+              >
+                {collapsed ? <ChevronRight size={16} aria-hidden="true" /> : <ChevronLeft size={16} aria-hidden="true" />}
+              </button>
             )}
           </div>
 
-          {/* Close button on mobile */}
-          {isMobile && (
-            <button
-              type="button"
-              onClick={onCloseMobile}
-              className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-white transition-colors cursor-pointer"
-              aria-label="Tutup menu"
-            >
-              <X size={18} />
-            </button>
-          )}
+          <nav aria-label="Navigasi utama" className={`py-5 space-y-6 ${isCompact ? 'px-2' : 'px-3'}`}>
+            {navGroups.map((group) => (
+              <div key={group.title}>
+                {!isCompact && (
+                  <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {group.title}
+                  </p>
+                )}
+                <div className="space-y-1">
+                  {group.items.map(({ id, label, icon: Icon }) => {
+                    const isActive = currentActive === id
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => handleMenuClick(id)}
+                        aria-label={isCompact ? label : undefined}
+                        title={isCompact ? label : undefined}
+                        aria-current={isActive ? 'page' : undefined}
+                        className={`flex w-full items-center rounded-lg text-[13px] transition-colors motion-reduce:transition-none cursor-pointer min-h-[44px] ${focusRingClass} ${
+                          isCompact ? 'justify-center px-0' : 'gap-3 px-3'
+                        } ${
+                          isActive
+                            ? 'bg-[#1b2b44] dark:bg-sky-700 font-semibold text-white'
+                            : 'font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white active:bg-slate-200/70 dark:active:bg-slate-800'
+                        }`}
+                      >
+                        <Icon
+                          size={18}
+                          strokeWidth={isActive ? 2 : 1.75}
+                          className="shrink-0"
+                          aria-hidden="true"
+                        />
+                        {!isCompact && <span className="truncate">{label}</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
         </div>
 
-        {/* Navigation Links */}
-        <nav aria-label="Navigasi utama" className={`pt-4 ${(!isMobile && collapsed) ? 'px-2' : 'px-3'}`}>
-          {(isMobile || !collapsed) && (
-            <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              Menu Utama
-            </p>
-          )}
-          <div className="space-y-1">
-            {menuItems.map(({ id, label, icon: Icon }) => {
-              const isActive = currentActive === id
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => handleMenuClick(id)}
-                  title={(!isMobile && collapsed) ? label : undefined}
-                  aria-current={isActive ? 'page' : undefined}
-                  className={`group relative flex w-full items-center rounded-md text-xs font-medium transition-colors cursor-pointer min-h-[40px] ${
-                    (!isMobile && collapsed) ? 'justify-center px-0' : 'gap-3 px-3'
-                  } ${
-                    isActive
-                      ? 'bg-[#1b2b44] dark:bg-sky-600 font-semibold text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <Icon size={18} strokeWidth={isActive ? 2 : 1.7} className="shrink-0" />
-                  {(isMobile || !collapsed) && <span className="truncate">{label}</span>}
-                </button>
-              )
-            })}
-          </div>
-        </nav>
-      </div>
-
-      {/* User profile & Logout */}
-      <div className="mt-auto border-t border-slate-200 dark:border-slate-800 p-3">
-        <button
-          type="button"
-          onClick={() => handleMenuClick('profile')}
-          title={(!isMobile && collapsed) ? `${user.name} (Lihat Profil)` : 'Lihat Profil'}
-          className={`group mb-2 flex w-full items-center rounded-md p-2 transition-colors cursor-pointer text-left min-h-[40px] ${
-            (!isMobile && collapsed) ? 'justify-center px-0' : 'gap-3 px-2'
-          } ${
-            currentActive === 'profile'
-              ? 'bg-slate-100 dark:bg-slate-800 font-semibold text-slate-900 dark:text-white'
-              : 'hover:bg-slate-100 dark:hover:bg-slate-800/80'
-          }`}
-        >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 dark:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200">
-            {initials}
-          </div>
-          {(isMobile || !collapsed) && (
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-200 group-hover:text-slate-900 dark:group-hover:text-white transition-colors">
-                {user.name}
-              </p>
-              <p className="mt-0.5 truncate text-[10px] text-slate-500 dark:text-slate-400">
-                {user.role}
-              </p>
+        <div className="mt-auto border-t border-slate-100 dark:border-slate-800/80 p-3 space-y-1">
+          <button
+            type="button"
+            onClick={() => handleMenuClick('profile')}
+            aria-label={isCompact ? `Lihat Profil: ${user.name}` : undefined}
+            title={isCompact ? `${user.name} (Lihat Profil)` : 'Lihat Profil'}
+            aria-current={currentActive === 'profile' ? 'page' : undefined}
+            className={`group flex w-full items-center rounded-lg transition-colors motion-reduce:transition-none cursor-pointer text-left min-h-[44px] ${focusRingClass} ${
+              isCompact ? 'justify-center p-1.5' : 'gap-3 px-2.5 py-2'
+            } ${
+              currentActive === 'profile'
+                ? 'bg-slate-100 dark:bg-slate-800 font-semibold text-slate-900 dark:text-white'
+                : 'hover:bg-slate-100 dark:hover:bg-slate-800/70 active:bg-slate-200/70 dark:active:bg-slate-800'
+            }`}
+          >
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#1b2b44] dark:bg-sky-700 text-xs font-bold text-white">
+              {initials}
             </div>
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            onCloseMobile?.()
-            onLogout?.()
-          }}
-          title={(!isMobile && collapsed) ? 'Keluar' : undefined}
-          className={`flex w-full items-center rounded-md py-2 text-xs font-medium text-rose-600 dark:text-rose-400 transition-colors hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer min-h-[38px] ${
-            (!isMobile && collapsed) ? 'justify-center px-0' : 'gap-3 px-3'
-          }`}
-        >
-          <LogOut size={16} strokeWidth={1.8} className="shrink-0" />
-          {(isMobile || !collapsed) && <span>Keluar</span>}
-        </button>
+            {!isCompact && (
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100 group-hover:text-slate-900 dark:group-hover:text-white transition-colors motion-reduce:transition-none">
+                  {user.name}
+                </p>
+                <p className="mt-0.5 truncate text-[11px] text-slate-600 dark:text-slate-400">
+                  {user.role}
+                </p>
+              </div>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile?.()
+              onLogout?.()
+            }}
+            aria-label={isCompact ? 'Keluar' : undefined}
+            title={isCompact ? 'Keluar' : undefined}
+            className={`flex w-full items-center rounded-lg py-2 text-[13px] font-medium text-rose-700 dark:text-rose-400 transition-colors motion-reduce:transition-none hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-800 dark:hover:text-rose-300 active:bg-rose-100 dark:active:bg-rose-950/60 cursor-pointer min-h-[44px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-700 dark:focus-visible:outline-rose-400 ${
+              isCompact ? 'justify-center px-0' : 'gap-3 px-3'
+            }`}
+          >
+            <LogOut size={17} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
+            {!isCompact && <span>Keluar</span>}
+          </button>
+        </div>
       </div>
-    </div>
-  )
+    )
+  }
 
   return (
     <>
-      {/* 1. Mobile Drawer Sidebar (Tampil saat tombol menu diklik di HP) */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 md:hidden">
-          {/* Backdrop overlay gelap */}
           <div
-            className="fixed inset-0 bg-slate-900/50 transition-opacity"
+            aria-hidden="true"
+            className="fixed inset-0 bg-slate-900/50 transition-opacity motion-reduce:transition-none"
             onClick={onCloseMobile}
           />
-          {/* Drawer Panel */}
-          <aside className="relative flex flex-col w-[260px] max-w-[85vw] h-full bg-white dark:bg-[#0c1e33] text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-800">
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menu navigasi"
+            className="relative flex flex-col w-[264px] max-w-[85vw] h-full bg-white dark:bg-[#0c1e33] text-slate-800 dark:text-slate-100 border-r border-slate-200 dark:border-slate-800 shadow-xl"
+          >
             {renderNavContent(true)}
           </aside>
         </div>
       )}
 
-      {/* 2. Desktop Sticky Sidebar (Layar Tablet & Desktop ≥ md) */}
       <aside
-        className={`hidden md:flex sticky top-0 z-20 h-screen shrink-0 self-start flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] text-slate-800 dark:text-slate-100 transition-[width] duration-150 ${
-          collapsed ? 'w-[72px]' : 'w-[250px]'
+        className={`hidden md:flex sticky top-0 z-20 h-screen shrink-0 self-start flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] text-slate-800 dark:text-slate-100 transition-[width] duration-150 motion-reduce:transition-none ${
+          collapsed ? 'w-[76px]' : 'w-[256px]'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => setCollapsed((value) => !value)}
-          aria-label={collapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
-          title={collapsed ? 'Perluas sidebar' : 'Ciutkan sidebar'}
-          className="absolute -right-3 top-6 z-10 flex h-6 w-6 items-center justify-center rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shadow-xs transition-colors"
-        >
-          {collapsed ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}
-        </button>
-
         {renderNavContent(false)}
       </aside>
     </>
