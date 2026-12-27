@@ -43,17 +43,16 @@ export default function Register({ onNavigateToLogin, onSwitchToLogin }) {
   })
 
   const [isValidating, setIsValidating] = useState(false)
-  const [loadingStepText, setLoadingStepText] = useState('Menghubungkan ke server...')
-  const [loadingProgress, setLoadingProgress] = useState(25)
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
 
-  const timerRef = useRef([])
+  const redirectTimerRef = useRef(null)
 
-  // Cleanup timers on unmount
   useEffect(() => {
     return () => {
-      timerRef.current.forEach(clearTimeout)
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current)
+      }
     }
   }, [])
 
@@ -86,21 +85,6 @@ export default function Register({ onNavigateToLogin, onSwitchToLogin }) {
     }
 
     setIsValidating(true)
-    setLoadingProgress(25)
-    setLoadingStepText('Menghubungkan ke server...')
-
-    // Animasi micro-steps halus selama proses pendaftaran
-    timerRef.current.forEach(clearTimeout)
-    timerRef.current = [
-      setTimeout(() => {
-        setLoadingProgress(60)
-        setLoadingStepText('Memvalidasi data formulir...')
-      }, 400),
-      setTimeout(() => {
-        setLoadingProgress(85)
-        setLoadingStepText('Menyiapkan akun Anda...')
-      }, 1000),
-    ]
 
     // Siapkan payload sesuai dengan API Laravel AuthController
     const username = formData.email.split('@')[0] || formData.fullName.toLowerCase().replace(/\s+/g, '')
@@ -130,10 +114,8 @@ export default function Register({ onNavigateToLogin, onSwitchToLogin }) {
       const data = await response.json().catch(() => ({}))
 
       if (response.ok && data.status) {
-        setLoadingProgress(100)
-        setLoadingStepText('Pendaftaran berhasil! Mengalihkan ke login...')
         setSuccessMessage('Pendaftaran akun berhasil! Mengarahkan ke halaman login...')
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           if (handleSwitchToLogin) {
             handleSwitchToLogin({
               email: formData.email,
@@ -477,17 +459,17 @@ export default function Register({ onNavigateToLogin, onSwitchToLogin }) {
             <button
               type="submit"
               disabled={isValidating}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-[#1b2b44] py-3 text-sm font-semibold text-white shadow-sm transition-all hover:bg-[#243856] active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/30 disabled:cursor-not-allowed disabled:opacity-75 cursor-pointer"
+              className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#1b2b44] py-3 text-sm font-semibold text-white shadow-sm transition-colors motion-reduce:transition-none hover:bg-[#243856] focus:outline-none focus:ring-2 focus:ring-[#1b2b44]/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1b2b44] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
               {isValidating ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin text-white" />
+                  <Loader2 className="h-4 w-4 animate-spin text-white" aria-hidden="true" />
                   <span>Mendaftarkan Akun...</span>
                 </>
               ) : (
                 <>
                   <span>Daftar Akun</span>
-                  <ArrowRight className="h-4 w-4" />
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </>
               )}
             </button>
@@ -535,39 +517,6 @@ export default function Register({ onNavigateToLogin, onSwitchToLogin }) {
         </div>
       </div>
 
-      {/* Modal Loading Standar Modern & Menarik (Sama Persis dengan Login) */}
-      {isValidating && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[3px] p-4 animate-fadeIn">
-          <div className="relative flex w-full max-w-[280px] flex-col items-center justify-center rounded-2xl bg-[#0f233a] p-6 text-white shadow-2xl border border-slate-700/60 overflow-hidden">
-            {/* Top Glowing Progress Line */}
-            <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-sky-400 via-teal-300 to-sky-500 animate-pulse" />
-
-            {/* Modern Dual-Ring Spinner dengan Center Core */}
-            <div className="relative flex items-center justify-center my-2">
-              <div className="h-12 w-12 rounded-full border-2 border-white/10" />
-              <div className="absolute h-12 w-12 rounded-full border-2 border-transparent border-t-sky-400 border-r-teal-300 animate-spin" />
-              <div className="absolute h-4 w-4 rounded-full bg-sky-400/30 animate-ping" />
-              <div className="absolute h-2.5 w-2.5 rounded-full bg-sky-400" />
-            </div>
-
-            {/* Text Status Dinamis */}
-            <h3 className="mt-3 text-sm font-semibold tracking-tight text-white">
-              Mendaftarkan Akun
-            </h3>
-            <p className="mt-1 text-xs text-slate-300 text-center min-h-[18px]">
-              {loadingStepText}
-            </p>
-
-            {/* Smooth Micro-progress Bar */}
-            <div className="mt-4 w-full h-1 bg-white/10 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-sky-400 to-teal-300 rounded-full transition-all duration-300 ease-out"
-                style={{ width: `${loadingProgress}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
