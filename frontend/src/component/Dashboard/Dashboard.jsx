@@ -3,8 +3,10 @@ import Sidebar from '../Sidebar/sidebar'
 import Pengaturan from '../Setting/Pengaturan'
 import ProfilePengguna from '../Profile/Profil pengguna'
 import Reminder from '../Reminder/Reminder'
+import Insentif from '../Rekap insentif/Insentif'
 import Penjualan from '../Penjualan/penjualan'
 import Pergudangan from '../Gudang/Pergudangan'
+import logoHitamKiky from '../../assets/Images/logo hitam kiky.png'
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache'
 import { fetchAllPages } from '../../utils/apiPagination'
 import { exportToExcel } from '../../utils/excelHelper'
@@ -12,7 +14,6 @@ import { parseSuratJalanNotes } from '../../utils/orderStatusFlow'
 import {
   Download,
   Plus,
-  ArrowLeft,
   Search,
   X,
   LogOut,
@@ -163,6 +164,17 @@ export default function Dashboard({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false)
 
+  useEffect(() => {
+    if (!showLogoutConfirm) return undefined
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setShowLogoutConfirm(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [showLogoutConfirm])
+
   const requestLogout = () => setShowLogoutConfirm(true)
   const confirmLogout = () => {
     setShowLogoutConfirm(false)
@@ -220,6 +232,7 @@ export default function Dashboard({
     return {
       id: order?.nomor_so || `SO-${order?.id || ''}`,
       backendId: order?.id,
+      backendStatus: order?.status || '',
       invoice: order?.nomor_so || `SO-${order?.id || ''}`,
       rawDate: dateValue,
       date: parsedDate && !Number.isNaN(parsedDate.getTime())
@@ -337,7 +350,7 @@ export default function Dashboard({
       }
     }
 
-    if (activeMenu !== 'dashboard' && activeMenu !== 'reminder') return undefined
+    if (activeMenu !== 'dashboard' && activeMenu !== 'reminder' && activeMenu !== 'rekap insentif') return undefined
 
     let requestController
     let isCurrent = true
@@ -1073,81 +1086,111 @@ export default function Dashboard({
           <Penjualan user={user} onBack={() => setActiveMenu('dashboard')} />
         ) : activeMenu === 'reminder' ? (
           <Reminder user={user} salesOrders={salesOrders} />
+        ) : activeMenu === 'rekap insentif' ? (
+          <Insentif
+            user={user}
+            salesOrders={salesOrders}
+            loading={salesLoading}
+            syncing={salesSyncing}
+            syncError={salesSyncError}
+            onOpenSales={() => setActiveMenu('penjualan')}
+          />
         ) : activeMenu === 'profile' ? (
           <ProfilePengguna user={user} onUserUpdate={onUserUpdate} />
-        ) : activeMenu === 'pengaturan' ? (
-          <Pengaturan user={user} onLogout={requestLogout} />
         ) : (
-          <div>
-            <div className="mb-4 flex items-center gap-2 text-xs text-slate-500 font-medium">
-              <button
-                type="button"
-                onClick={() => setActiveMenu('dashboard')}
-                className="hover:text-slate-900 transition-colors cursor-pointer"
-              >
-                Operasional
-              </button>
-              <span className="text-slate-300 font-semibold">&gt;</span>
-              <span className="font-semibold text-slate-800">
-                {activeMenu === 'rekap insentif' && 'Rekap Insentif'}
-              </span>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] p-8 sm:p-14 text-center shadow-xs">
-              <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                {activeMenu === 'rekap insentif' && 'Rekapitulasi Insentif Sales'}
-              </h2>
-              <p className="mt-2 text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-                Laporan perolehan insentif dan komisi tim penjualan PT Solo Murni Cabang Bandung berdasarkan target bulanan.
-              </p>
-              <div className="mt-6">
-                <button
-                  type="button"
-                  onClick={() => setActiveMenu('dashboard')}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#1b2b44] px-4 py-2 text-xs font-semibold text-white hover:bg-[#243856] cursor-pointer"
-                >
-                  <ArrowLeft className="h-3.5 w-3.5" />
-                  <span>Kembali ke Dashboard</span>
-                </button>
-              </div>
-            </div>
-          </div>
+          <Pengaturan user={user} onLogout={requestLogout} />
         )}
       </main>
 
-      {/* Modal Dialog: Konfirmasi Logout */}
       {showLogoutConfirm && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4"
           onClick={() => setShowLogoutConfirm(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="logout-dialog-title"
+            aria-describedby="logout-dialog-desc"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-5 shadow-2xl"
+            className="w-full max-w-md overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] shadow-xl animate-fadeIn motion-reduce:animate-none"
           >
-            <div className="flex items-start gap-3.5">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400">
-                <LogOut className="h-5 w-5" />
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-[#081524] px-5 py-3.5">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-9 w-[54px] shrink-0 items-center justify-center rounded-lg bg-[#0f2b48] dark:bg-black border border-slate-900/15 dark:border-slate-700/70 px-1.5 overflow-hidden shadow-xs">
+                  <img
+                    src={logoHitamKiky}
+                    alt="Logo PT Solo Murni KIKY"
+                    width={54}
+                    height={36}
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold tracking-tight text-[#0f2b48] dark:text-sky-300 leading-tight">
+                    PT SOLO MURNI
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    Cabang Bandung
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Konfirmasi Keluar</h3>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Anda perlu memasukkan kembali akun Anda untuk membuka sistem.</p>
-              </div>
-            </div>
-            <div className="mt-6 flex justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => setShowLogoutConfirm(false)}
-                className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Tutup konfirmasi keluar"
+                className="flex h-11 w-11 -mr-2 shrink-0 items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f2b48] dark:focus-visible:outline-sky-400"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="px-5 py-4 space-y-3.5">
+              <div>
+                <h3 id="logout-dialog-title" className="text-base font-bold text-slate-900 dark:text-white">
+                  Keluar dari Sistem?
+                </h3>
+                <p id="logout-dialog-desc" className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  Sesi aktif untuk akun di bawah akan ditutup. Anda perlu masuk kembali untuk mengakses data operasional.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-[#081524]/70 px-3.5 py-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0f2b48] dark:bg-sky-700 text-xs font-bold text-white">
+                  {(user?.name || 'U')
+                    .trim()
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((part) => part[0])
+                    .join('')
+                    .toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                    {user?.name || 'Pengguna'}
+                  </p>
+                  <p className="truncate text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    {user?.role || user?.department || 'Operasional Cabang Bandung'}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#081524]/50 px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setShowLogoutConfirm(false)}
+                className="flex min-h-[44px] items-center justify-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200/70 transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0f2b48] dark:focus-visible:outline-sky-400"
               >
                 Batal
               </button>
               <button
                 type="button"
                 onClick={confirmLogout}
-                className="rounded-lg bg-rose-700 hover:bg-rose-800 dark:bg-rose-600 dark:hover:bg-rose-700 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-rose-700 hover:bg-rose-800 active:bg-rose-900 px-4 py-2 text-xs font-semibold text-white transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-700 dark:focus-visible:outline-rose-400"
               >
-                Ya, Keluar
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+                <span>Keluar Akun</span>
               </button>
             </div>
           </div>
