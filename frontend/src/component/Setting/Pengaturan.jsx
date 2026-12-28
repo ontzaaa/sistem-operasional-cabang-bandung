@@ -52,14 +52,12 @@ export default function Pengaturan({
   // Sinkronisasi tema saat komponen dimuat
   useEffect(() => {
     const saved = localStorage.getItem('kiky_theme') || 'terang'
-
-    setActiveTema(saved)
-    setSelectedTema(saved)
     applyThemeToDOM(saved)
   }, [])
 
   // Handler ketika pengguna memilih tema
   const handleSelectTheme = (themeMode) => {
+    setActiveTema(themeMode)
     setSelectedTema(themeMode)
     applyThemeToDOM(themeMode)
 
