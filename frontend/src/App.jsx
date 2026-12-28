@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import LandingPage from './component/Landing page/landing'
 import LoginForm from './component/Login/LoginForm'
 import Register from './component/Register/Register'
@@ -72,7 +72,9 @@ export default function App() {
       window.sessionStorage.setItem('kiky_tab_initialized', 'true')
       window.sessionStorage.setItem('kiky_tab_page', currentPage)
       window.localStorage.setItem('kiky_current_page', currentPage)
-    } catch {}
+    } catch (error) {
+      console.error('Gagal mengakses penyimpanan browser:', error)
+    }
   }, [currentPage])
 
   const handleNavigateToLogin = (payload) => {
@@ -88,7 +90,9 @@ export default function App() {
       window.localStorage.removeItem('kiky_user_session')
       window.localStorage.removeItem('kiky_active_menu')
       window.localStorage.setItem('kiky_current_page', 'login')
-    } catch {}
+    } catch (error) {
+      console.error('Gagal mengakses penyimpanan browser:', error)
+    }
     setUser(null)
     setCurrentPage('login')
 
@@ -116,7 +120,9 @@ export default function App() {
     setUser(updatedUser)
     try {
       window.localStorage.setItem('kiky_user_session', JSON.stringify(updatedUser))
-    } catch {}
+    } catch (error) {
+      console.error('Gagal mengakses penyimpanan browser:', error)
+    }
   }
 
   const handleLoginSuccess = (userData) => {
@@ -136,11 +142,14 @@ export default function App() {
 
     const nextUser = {
       id: userData?.id,
+      username: userData?.username || 'Belum diisi',
       name: userData?.nama_lengkap || userData?.username || 'Belum diisi',
       role: userData?.jabatan || 'Belum diisi',
       branch: userData?.cabang || 'Belum diisi',
       idNumber: userData?.id ? `KRY - ${String(userData.id).padStart(4, '0')}` : 'Belum diisi',
       email: userData?.email || 'Belum diisi',
+      emailVerifiedAt: userData?.email_verified_at || null,
+      canAccessDashboard: userData?.can_access_dashboard ?? true,
       phone: userData?.no_telepon || 'Belum diisi',
       location: userData?.domisili || 'Belum diisi',
       department: division,
@@ -153,7 +162,9 @@ export default function App() {
     try {
       window.localStorage.setItem('kiky_user_session', JSON.stringify(nextUser))
       window.localStorage.setItem('kiky_current_page', 'dashboard')
-    } catch {}
+    } catch (error) {
+      console.error('Gagal mengakses penyimpanan browser:', error)
+    }
 
     setUser(nextUser)
     setSuccessInfo('')
