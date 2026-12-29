@@ -21,6 +21,7 @@ import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
 import { fetchAllPages } from '../../utils/apiPagination';
 import ReturnModal from '../common/ReturnModal';
+import SearchableSelect from '../common/SearchableSelect';
 import {
   PENJUALAN_STATUSES,
   GUDANG_STAGES,
@@ -1869,6 +1870,34 @@ export default function PenjualanPage({
     return names.sort((a, b) => a.localeCompare(b, 'id'));
   }, [orders]);
 
+  const customerSelectOptions = useMemo(
+    () =>
+      masterCustomers.map((c) => ({
+        value: String(c.id),
+        label: `${c.nama_pelanggan} (${c.kode_pelanggan})`,
+        subLabel: [c.kota, c.alamat].filter(Boolean).join(' · ') || undefined,
+        searchText: `${c.nama_pelanggan || ''} ${c.kode_pelanggan || ''} ${c.kota || ''}`,
+      })),
+    [masterCustomers]
+  );
+
+  const barangSelectOptions = useMemo(
+    () =>
+      masterBarang.map((b) => ({
+        value: String(b.id),
+        label: `${b.kode_barang} - ${b.nama_barang}`,
+        subLabel: [
+          b.gudang || null,
+          b.lokasi_rak ? `Rak ${b.lokasi_rak}` : null,
+          b.harga ? `Rp ${Number(b.harga).toLocaleString('id-ID')}` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ') || undefined,
+        searchText: `${b.kode_barang || ''} ${b.nama_barang || ''} ${b.gudang || ''} ${b.lokasi_rak || ''}`,
+      })),
+    [masterBarang]
+  );
+
   // Filter & Urutkan Sales Order berdasarkan Tab Status, Salesperson, Status Gudang, Pencarian, & Kalender
   const filteredOrders = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
@@ -2698,28 +2727,24 @@ export default function PenjualanPage({
                     Nama Customer <span className="text-rose-500">*</span>
                   </label>
                   {masterCustomers.length > 0 ? (
-                    <select
-                      required
+                    <SearchableSelect
+                      options={customerSelectOptions}
                       value={newOrderForm.backendCustomerId}
-                      onChange={(e) => {
-                        const cust = masterCustomers.find((c) => String(c.id) === e.target.value);
+                      ariaLabel="Pilih Customer"
+                      placeholder="-- Pilih Customer --"
+                      searchPlaceholder="Cari nama, kode, atau kota customer..."
+                      emptyText="Customer tidak ditemukan."
+                      onChange={(selectedId) => {
+                        const cust = masterCustomers.find((c) => String(c.id) === String(selectedId));
                         setNewOrderForm({
                           ...newOrderForm,
-                          backendCustomerId: e.target.value,
+                          backendCustomerId: selectedId,
                           customerId: cust?.kode_pelanggan || '',
                           customer: cust?.nama_pelanggan || '',
                           city: cust?.kota || 'Bandung',
                         });
                       }}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 cursor-pointer"
-                    >
-                      <option value="">-- Pilih Customer --</option>
-                      {masterCustomers.map((c) => (
-                        <option key={c.id} value={String(c.id)}>
-                          {c.nama_pelanggan} ({c.kode_pelanggan})
-                        </option>
-                      ))}
-                    </select>
+                    />
                   ) : (
                     <input
                       type="text"
@@ -2907,18 +2932,22 @@ export default function PenjualanPage({
                     Item Desc. (Nama Barang)
                   </label>
                   {masterBarang.length > 0 ? (
-                    <select
-                      required
+                    <SearchableSelect
+                      options={barangSelectOptions}
                       value={newOrderForm.backendBarangId}
-                      onChange={(e) => {
-                        const brg = masterBarang.find((b) => String(b.id) === e.target.value);
+                      ariaLabel="Pilih Barang"
+                      placeholder="-- Pilih Barang --"
+                      searchPlaceholder="Cari kode atau nama barang..."
+                      emptyText="Barang tidak ditemukan."
+                      onChange={(selectedId) => {
+                        const brg = masterBarang.find((b) => String(b.id) === String(selectedId));
                         const cartonVal = Math.max(1, Number(newOrderForm.carton) || 1);
                         const { packPerCarton, isiPerPack } = getBarangPackaging(brg);
                         const nextPack = cartonVal * packPerCarton;
                         const nextQty = nextPack * isiPerPack;
                         setNewOrderForm({
                           ...newOrderForm,
-                          backendBarangId: e.target.value,
+                          backendBarangId: selectedId,
                           itemNo: brg?.kode_barang || '',
                           itemDesc: brg?.nama_barang || '',
                           harga: brg?.harga ? String(brg.harga) : '',
@@ -2927,15 +2956,7 @@ export default function PenjualanPage({
                           quantity: String(nextQty),
                         });
                       }}
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 cursor-pointer"
-                    >
-                      <option value="">-- Pilih Barang --</option>
-                      {masterBarang.map((b) => (
-                        <option key={b.id} value={String(b.id)}>
-                          {b.kode_barang} - {b.nama_barang}
-                        </option>
-                      ))}
-                    </select>
+                    />
                   ) : (
                     <input
                       type="text"
