@@ -537,6 +537,7 @@ export default function PenjualanPage({
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState(null);
   const [isSavingCustomer, setIsSavingCustomer] = useState(false);
+  const [customerModalError, setCustomerModalError] = useState('');
   const [customerForm, setCustomerForm] = useState({
     kode_pelanggan: '',
     nama_pelanggan: '',
@@ -1254,7 +1255,19 @@ export default function PenjualanPage({
     setIsCreateModalOpen(true);
   };
 
+  useEffect(() => {
+    if (!isCustomerModalOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !isSavingCustomer) {
+        setIsCustomerModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isCustomerModalOpen, isSavingCustomer]);
+
   const handleOpenCustomerModal = (customer = null) => {
+    setCustomerModalError('');
     setEditingCustomerId(customer ? String(customer.id) : null);
     setCustomerForm(customer ? {
       kode_pelanggan: customer.kode_pelanggan || '',
@@ -1276,7 +1289,25 @@ export default function PenjualanPage({
 
   const handleSaveCustomer = async (e) => {
     e.preventDefault();
+    e.stopPropagation();
     if (!authToken || isSavingCustomer) return;
+    setCustomerModalError('');
+
+    const cleanName = customerForm.nama_pelanggan.trim();
+    if (!cleanName) {
+      setCustomerModalError('Nama pelanggan wajib diisi.');
+      return;
+    }
+
+    const requestBody = {
+      kode_pelanggan: customerForm.kode_pelanggan.trim() || null,
+      nama_pelanggan: cleanName,
+      alamat: customerForm.alamat.trim() || null,
+      kota: customerForm.kota.trim() || null,
+      no_telepon: customerForm.no_telepon.trim() || null,
+      email: customerForm.email.trim() || null,
+    };
+
     setIsSavingCustomer(true);
     try {
       const response = await fetch(
@@ -1288,7 +1319,7 @@ export default function PenjualanPage({
             'Content-Type': 'application/json',
             Authorization: `Bearer ${authToken}`,
           },
-          body: JSON.stringify(customerForm),
+          body: JSON.stringify(requestBody),
         }
       );
       const payload = await response.json().catch(() => ({}));
@@ -1298,9 +1329,12 @@ export default function PenjualanPage({
       }
 
       const savedCustomer = payload.data;
-      setMasterCustomers((current) => editingCustomerId
-        ? current.map((customer) => String(customer.id) === editingCustomerId ? savedCustomer : customer)
-        : [...current, savedCustomer]);
+      setMasterCustomers((current) => {
+        const next = editingCustomerId
+          ? current.map((customer) => String(customer.id) === editingCustomerId ? savedCustomer : customer)
+          : [...current, savedCustomer];
+        return [...next].sort((a, b) => String(a.nama_pelanggan || '').localeCompare(String(b.nama_pelanggan || '')));
+      });
       setNewOrderForm((current) => ({
         ...current,
         backendCustomerId: String(savedCustomer.id),
@@ -1309,13 +1343,16 @@ export default function PenjualanPage({
         city: savedCustomer.kota || 'Bandung',
       }));
       setIsCustomerModalOpen(false);
+      setCustomerModalError('');
       setImportNotification({
         type: 'success',
         message: payload.message || 'Data pelanggan berhasil disimpan ke database.',
       });
       setTimeout(() => setImportNotification(null), 4000);
     } catch (error) {
-      setImportNotification({ type: 'error', message: error.message || 'Data pelanggan gagal disimpan.' });
+      const message = error.message || 'Data pelanggan gagal disimpan.';
+      setCustomerModalError(message);
+      setImportNotification({ type: 'error', message });
     } finally {
       setIsSavingCustomer(false);
     }
@@ -2710,65 +2747,6 @@ export default function PenjualanPage({
                       )}
                     </div>
                   )}
-
-                  {canEditSales && authToken && isCustomerModalOpen && (
-                    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4">
-                      <form
-                        onSubmit={handleSaveCustomer}
-                        className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] p-5 shadow-2xl"
-                      >
-                        <div className="mb-4 flex items-center justify-between">
-                          <div>
-                            <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                              {editingCustomerId ? 'Edit Pelanggan' : 'Tambah Pelanggan'}
-                            </h3>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">Data akan disimpan ke database.</p>
-                          </div>
-                          <button type="button" onClick={() => setIsCustomerModalOpen(false)} aria-label="Tutup">
-                            <X className="h-4 w-4 text-slate-500" />
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          {[
-                            ['kode_pelanggan', 'Kode Pelanggan'],
-                            ['nama_pelanggan', 'Nama Pelanggan'],
-                            ['alamat', 'Alamat'],
-                            ['kota', 'Kota'],
-                            ['no_telepon', 'No. Telepon'],
-                            ['email', 'Email'],
-                          ].map(([field, label]) => (
-                            <label key={field} className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                              {label}
-                              <input
-                                type={field === 'email' ? 'email' : 'text'}
-                                required={field === 'nama_pelanggan'}
-                                value={customerForm[field]}
-                                onChange={(event) => setCustomerForm({ ...customerForm, [field]: event.target.value })}
-                                className="mt-1 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 font-normal text-slate-800 dark:text-slate-100"
-                              />
-                            </label>
-                          ))}
-                        </div>
-                        <div className="mt-5 flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setIsCustomerModalOpen(false)}
-                            disabled={isSavingCustomer}
-                            className="rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                          >
-                            Batal
-                          </button>
-                          <button
-                            type="submit"
-                            disabled={isSavingCustomer}
-                            className="rounded-lg bg-[#1b2b44] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60"
-                          >
-                            {isSavingCustomer ? 'Menyimpan...' : 'Simpan Pelanggan'}
-                          </button>
-                        </div>
-                      </form>
-                    </div>
-                  )}
                 </div>
 
                 {/* Kota */}
@@ -3127,6 +3105,86 @@ export default function PenjualanPage({
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* MODAL TAMBAH / EDIT PELANGGAN (di luar form Sales Order agar tidak nested form) */}
+      {canEditSales && authToken && isCustomerModalOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => !isSavingCustomer && setIsCustomerModalOpen(false)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="customer-modal-title"
+            onSubmit={handleSaveCustomer}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] p-5 shadow-2xl"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 id="customer-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
+                  {editingCustomerId ? 'Edit Pelanggan' : 'Tambah Pelanggan'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400">Data akan disimpan ke database.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isSavingCustomer && setIsCustomerModalOpen(false)}
+                aria-label="Tutup modal pelanggan"
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            {customerModalError && (
+              <div
+                role="alert"
+                className="mb-3 rounded-lg border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs font-medium text-rose-700 dark:text-rose-200"
+              >
+                {customerModalError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {[
+                ['kode_pelanggan', 'Kode Pelanggan (Opsional)'],
+                ['nama_pelanggan', 'Nama Pelanggan *'],
+                ['alamat', 'Alamat'],
+                ['kota', 'Kota'],
+                ['no_telepon', 'No. Telepon'],
+                ['email', 'Email'],
+              ].map(([field, label]) => (
+                <label key={field} className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  {label}
+                  <input
+                    type={field === 'email' ? 'email' : 'text'}
+                    required={field === 'nama_pelanggan'}
+                    value={customerForm[field]}
+                    onChange={(event) => setCustomerForm({ ...customerForm, [field]: event.target.value })}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] px-3 py-2 font-normal text-slate-800 dark:text-slate-100"
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsCustomerModalOpen(false)}
+                disabled={isSavingCustomer}
+                className="min-h-[40px] rounded-lg border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingCustomer}
+                className="min-h-[40px] rounded-lg bg-[#1b2b44] dark:bg-sky-700 px-4 py-2 text-xs font-semibold text-white hover:bg-[#243856] dark:hover:bg-sky-600 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {isSavingCustomer ? 'Menyimpan...' : 'Simpan Pelanggan'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
