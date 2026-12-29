@@ -1085,7 +1085,15 @@ export default function Dashboard({
         ) : activeMenu === 'penjualan' ? (
           <Penjualan user={user} onBack={() => setActiveMenu('dashboard')} />
         ) : activeMenu === 'reminder' ? (
-          <Reminder user={user} salesOrders={salesOrders} />
+          <Reminder
+            user={user}
+            salesOrders={salesOrders}
+            loading={salesLoading}
+            syncing={salesSyncing}
+            syncError={salesSyncError}
+            onOpenSales={!isWarehouseAccount ? () => setActiveMenu('penjualan') : undefined}
+            onOpenWarehouse={() => setActiveMenu('gudang')}
+          />
         ) : activeMenu === 'rekap insentif' ? (
           <Insentif
             user={user}
