@@ -1204,11 +1204,21 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
     return [...list].sort((a, b) => (sortAsc ? a.no - b.no : b.no - a.no));
   }, [searchQuery, dataBarang, sortAsc]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredBarang.length / pageSize));
+  const activeTotalItems = viewMode === 'antrean' ? filteredOrders.length : filteredBarang.length;
+  const totalPages = Math.max(1, Math.ceil(activeTotalItems / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const startItemIndex = activeTotalItems === 0 ? 0 : (safeCurrentPage - 1) * pageSize + 1;
+  const endItemIndex = Math.min(safeCurrentPage * pageSize, activeTotalItems);
+
+  const paginatedOrders = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredOrders.slice(start, start + pageSize);
+  }, [filteredOrders, safeCurrentPage, pageSize]);
+
   const paginatedBarang = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safeCurrentPage - 1) * pageSize;
     return filteredBarang.slice(start, start + pageSize);
-  }, [filteredBarang, currentPage, pageSize]);
+  }, [filteredBarang, safeCurrentPage, pageSize]);
 
   const modalFilteredBarang = useMemo(() => {
     const q = modalSearch.toLowerCase().trim();
@@ -1388,6 +1398,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 onClick={() => {
                   setViewMode('antrean');
                   setSearchQuery('');
+                  setCurrentPage(1);
                 }}
                 className={`pb-3 text-xs sm:text-sm font-semibold border-b-2 transition cursor-pointer ${viewMode === 'antrean'
                   ? 'border-[#1b2b44] dark:border-sky-400 text-slate-900 dark:text-white'
@@ -1445,7 +1456,10 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 {searchQuery && (
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
+                    onClick={() => {
+                      setSearchQuery('');
+                      setCurrentPage(1);
+                    }}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -1456,7 +1470,10 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
               {viewMode === 'antrean' && (
                 <select
                   value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   aria-label="Filter status gudang"
                   className="px-3 py-2 text-xs bg-slate-50 dark:bg-[#081524] border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md focus:outline-none focus:border-[#1b2b44] dark:focus:border-sky-500 cursor-pointer"
                 >
@@ -1503,7 +1520,10 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                     <button
                       key={tab}
                       type="button"
-                      onClick={() => setActiveTab(tab)}
+                      onClick={() => {
+                        setActiveTab(tab);
+                        setCurrentPage(1);
+                      }}
                       className={`px-3 py-1.5 rounded-md font-medium transition cursor-pointer whitespace-nowrap ${isActive
                         ? 'bg-[#1b2b44] dark:bg-sky-600 text-white'
                         : 'bg-slate-100 dark:bg-[#081524] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
@@ -1520,7 +1540,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
           {/* TABEL 1: ANTREAN ORDER */}
           {viewMode === 'antrean' && (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full min-w-[820px] text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-[#081524] border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     <th className="py-3 px-4 sm:px-5">No. SO &amp; Pelanggan</th>
@@ -1532,7 +1552,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                   {filteredOrders.length > 0 ? (
-                    filteredOrders.map((ord, idx) => {
+                    paginatedOrders.map((ord, idx) => {
                       const actionMeta = getActionMeta(ord.stage, ord.backendStatus);
                       const ActionIcon = actionMeta.icon;
 
@@ -1651,7 +1671,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
           {/* TABEL 2: MASTER BARANG */}
           {viewMode === 'barang' && (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full min-w-[680px] text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-[#081524] border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     <th className="py-3 px-4 w-16 text-center">No.</th>
@@ -1735,55 +1755,68 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
             </div>
           )}
 
-          {/* Table Footer & Pagination */}
-          <div className="px-4 sm:px-5 py-3 bg-slate-50/70 dark:bg-[#081524]/60 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-            <span>
-              {viewMode === 'antrean' ? (
-                <>Menampilkan {filteredOrders.length} dari {stats.totalOrders} order</>
-              ) : (
-                <>Menampilkan {paginatedBarang.length} dari {filteredBarang.length} barang</>
-              )}
-            </span>
+          {/* Pagination */}
+          <div className="px-3.5 sm:px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-[#0b1b2d] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 text-slate-600 dark:text-slate-300">
+              <span>
+                {activeTotalItems === 0 ? (
+                  <>Menampilkan 0 dari 0 {viewMode === 'antrean' ? 'order' : 'barang'}</>
+                ) : (
+                  <>
+                    Menampilkan {startItemIndex}-{endItemIndex} dari {activeTotalItems}{' '}
+                    {viewMode === 'antrean' ? 'order' : 'barang'}
+                  </>
+                )}
+              </span>
 
-            {viewMode === 'barang' && totalPages > 1 && (
-              <div className="flex items-center gap-2">
-                <select
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
-                    setCurrentPage(1);
-                  }}
-                  className="bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-700 rounded-md px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
-                >
-                  <option value={10}>10 / hal</option>
-                  <option value={25}>25 / hal</option>
-                  <option value={50}>50 / hal</option>
-                  <option value={100}>100 / hal</option>
-                </select>
+              <select
+                aria-label="Jumlah data per halaman"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setCurrentPage(1);
+                }}
+                className="min-h-[40px] px-2.5 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 bg-white dark:bg-[#081524] hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1b2b44] dark:focus-visible:outline-sky-400"
+              >
+                <option value={5}>5 / hal</option>
+                <option value={10}>10 / hal</option>
+                <option value={25}>25 / hal</option>
+                <option value={50}>50 / hal</option>
+                <option value={100}>100 / hal</option>
+              </select>
+            </div>
 
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
-                    disabled={currentPage <= 1}
-                    className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="px-2 font-medium text-slate-700 dark:text-slate-200">
-                    {currentPage} / {totalPages}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
-                    disabled={currentPage >= totalPages}
-                    className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            )}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Halaman sebelumnya"
+                onClick={() => setCurrentPage((p) => Math.max(Math.min(p, totalPages) - 1, 1))}
+                disabled={safeCurrentPage <= 1}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1b2b44] dark:focus-visible:outline-sky-400"
+              >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+              </button>
+
+              <span className="px-2.5 py-1 font-semibold text-slate-800 dark:text-slate-100 text-xs">
+                {safeCurrentPage} / {totalPages}
+              </span>
+
+              <button
+                type="button"
+                aria-label="Halaman berikutnya"
+                onClick={() => setCurrentPage((p) => Math.min(Math.min(p, totalPages) + 1, totalPages))}
+                disabled={safeCurrentPage >= totalPages}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1b2b44] dark:focus-visible:outline-sky-400"
+              >
+                <ChevronRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom Info Footer */}
+          <div className="px-4 sm:px-5 py-3 bg-slate-50/70 dark:bg-[#081524]/60 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+            <span>Total {activeTotalItems} baris data berhasil dimuat</span>
+            <span>Format Excel yang didukung: .xlsx, .xls, .csv</span>
           </div>
         </div>
       </main>
