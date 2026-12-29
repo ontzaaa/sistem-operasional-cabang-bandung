@@ -509,7 +509,8 @@ export default function PenjualanPage({
   const [masterBarang, setMasterBarang] = useState(() => (
     authToken ? (cachedMasterData?.barang || cachedData?.barang || []) : []
   ));
-  const [masterDataLoaded, setMasterDataLoaded] = useState(() => Boolean(
+  const [masterRefreshTick, setMasterRefreshTick] = useState(0);
+  const hasCachedMasterRef = useRef(Boolean(
     cachedMasterData?.customers?.length && cachedMasterData?.barang?.length
   ));
   const [masterDataLoading, setMasterDataLoading] = useState(false);
@@ -809,21 +810,23 @@ export default function PenjualanPage({
     return () => controller.abort();
   }, [authToken]);
 
-  // Muat master pelanggan & barang (2000+ item) saat modal Buat/Edit SO dibuka (dan retry bila sebelumnya gagal)
+  // Muat ulang master pelanggan & barang dari server setiap modal Buat/Edit SO dibuka
   useEffect(() => {
-    if (!authToken || !canEditSales || !isCreateModalOpen || masterDataLoaded) return;
+    if (!authToken || !canEditSales || !isCreateModalOpen) return;
     const controller = new AbortController();
     const headers = {
       Accept: 'application/json',
       Authorization: `Bearer ${authToken}`,
     };
 
-    setMasterDataLoading(true);
+    if (!hasCachedMasterRef.current) {
+      setMasterDataLoading(true);
+    }
     setMasterDataError('');
 
     Promise.all([
-      fetch('/api/master/customers', { headers, signal: controller.signal }),
-      fetch('/api/master/barang', { headers, signal: controller.signal }),
+      fetch('/api/master/customers', { headers, cache: 'no-store', signal: controller.signal }),
+      fetch('/api/master/barang', { headers, cache: 'no-store', signal: controller.signal }),
     ])
       .then(async ([custRes, brgRes]) => {
         const custPayload = await custRes.json().catch(() => ({}));
@@ -840,6 +843,7 @@ export default function PenjualanPage({
         const nextBarang = brgPayload.data;
         setMasterCustomers(nextCustomers);
         setMasterBarang(nextBarang);
+        hasCachedMasterRef.current = nextCustomers.length > 0 && nextBarang.length > 0;
 
         if (!editingOrderId && (nextCustomers.length > 0 || nextBarang.length > 0)) {
           setNewOrderForm((prev) => {
@@ -869,7 +873,6 @@ export default function PenjualanPage({
             };
           });
         }
-        setMasterDataLoaded(true);
       })
       .catch((err) => {
         if (err?.name !== 'AbortError') {
@@ -884,7 +887,7 @@ export default function PenjualanPage({
       });
 
     return () => controller.abort();
-  }, [authToken, canEditSales, isCreateModalOpen, masterDataLoaded, editingOrderId]);
+  }, [authToken, canEditSales, isCreateModalOpen, editingOrderId, masterRefreshTick]);
 
   useEffect(() => {
     if (!authToken) return undefined;
@@ -1141,7 +1144,7 @@ export default function PenjualanPage({
         const validationMsg = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
         throw new Error(validationMsg || payload?.error || payload?.message || 'Gagal mengimpor master barang.');
       }
-      setMasterDataLoaded(false);
+      setMasterRefreshTick((value) => value + 1);
       setImportNotification({
         type: 'success',
         message: payload.message || `Master barang dari "${file.name}" berhasil diimpor.`,
@@ -3054,7 +3057,7 @@ export default function PenjualanPage({
                     <span>{masterDataError}</span>
                     <button
                       type="button"
-                      onClick={() => setMasterDataLoaded(false)}
+                      onClick={() => setMasterRefreshTick((value) => value + 1)}
                       className="shrink-0 font-semibold underline cursor-pointer"
                     >
                       Muat Ulang
