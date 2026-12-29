@@ -54,6 +54,7 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/sales-orders/{id}',         [SalesOrderController::class, 'update']);
         // 4. Batalkan SO — hanya jika belum diproses gudang
         Route::patch('/sales-orders/{id}/cancel', [SalesOrderController::class, 'cancel']);
+        Route::patch('/sales-orders/{id}/status', [SalesOrderController::class, 'updateStatus']);
 
         // Import Excel
         Route::post('/import/sales-orders', [ImportController::class, 'importSalesOrder']);
