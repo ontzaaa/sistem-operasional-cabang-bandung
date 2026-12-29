@@ -445,6 +445,90 @@ class SalesOrderController extends Controller
     }
 
     // =========================================================================
+    // UPDATE STATUS — Ubah status Sales Order langsung dari Penjualan & sinkron Gudang
+    // =========================================================================
+    public function updateStatus(Request $request, int $id)
+    {
+        $validated = $request->validate([
+            'status' => [
+                'required',
+                'string',
+                'in:Pending,Selesai,Terkirim,Terkirim (Lunas),Terkirim (Belum Lunas),Submitted,Diproses',
+            ],
+        ]);
+
+        $salesOrder = DB::transaction(function () use ($validated, $id) {
+            $salesOrder = SalesOrder::whereKey($id)->lockForUpdate()->first();
+
+            if (!$salesOrder) {
+                throw new HttpResponseException(response()->json([
+                    'status'  => false,
+                    'message' => 'Sales Order tidak ditemukan.',
+                ], 404));
+            }
+
+            if ($salesOrder->status === 'Cancelled') {
+                throw ValidationException::withMessages([
+                    'status' => 'Sales Order yang sudah dibatalkan tidak dapat diubah statusnya.',
+                ]);
+            }
+
+            $salesOrder->load('pengirimanGudang');
+            $target = $validated['status'];
+
+            if (in_array($target, ['Pending', 'Submitted'], true)) {
+                $salesOrder->update(['status' => 'Submitted']);
+                if ($salesOrder->pengirimanGudang) {
+                    $salesOrder->pengirimanGudang->update([
+                        'status_pengiriman' => 'Menunggu_Picking',
+                    ]);
+                }
+            } elseif ($target === 'Selesai') {
+                $salesOrder->update(['status' => 'Selesai']);
+                $pg = $salesOrder->pengirimanGudang;
+                if ($pg) {
+                    $pg->update([
+                        'status_pengiriman' => 'Selesai',
+                        'waktu_selesai'     => $pg->waktu_selesai ?? now(),
+                    ]);
+                } else {
+                    $salesOrder->pengirimanGudang()->create([
+                        'status_pengiriman' => 'Selesai',
+                        'waktu_selesai'     => now(),
+                    ]);
+                }
+            } else {
+                $salesOrder->update(['status' => 'Diproses']);
+                $pg = $salesOrder->pengirimanGudang;
+                if ($pg) {
+                    $pg->update([
+                        'status_pengiriman' => 'Diperjalanan',
+                        'waktu_kirim'       => $pg->waktu_kirim ?? now(),
+                    ]);
+                } else {
+                    $salesOrder->pengirimanGudang()->create([
+                        'status_pengiriman' => 'Diperjalanan',
+                        'waktu_kirim'       => now(),
+                    ]);
+                }
+            }
+
+            return $salesOrder->fresh()->load([
+                'customer',
+                'user',
+                'detailSalesOrder.barang',
+                'pengirimanGudang',
+            ]);
+        });
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Status Sales Order berhasil diperbarui.',
+            'data'    => $salesOrder,
+        ], 200);
+    }
+
+    // =========================================================================
     // PRIVATE — Aturan validasi request (dipakai store & update)
     // =========================================================================
     private function detailRules(): array
