@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -10,6 +10,7 @@ import {
   Search,
   ShoppingCart,
   Warehouse,
+  X,
 } from 'lucide-react';
 
 const DEADLINE_DAYS = 5;
@@ -192,6 +193,18 @@ export default function Reminder({
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [pendingConfirmItem, setPendingConfirmItem] = useState(null);
+
+  useEffect(() => {
+    if (!pendingConfirmItem) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setPendingConfirmItem(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pendingConfirmItem]);
 
   const doneKeys = useMemo(
     () => (doneByKey[doneStorageKey] !== undefined ? doneByKey[doneStorageKey] : readStoredArray(doneStorageKey)),
@@ -208,6 +221,12 @@ export default function Reminder({
     } catch (error) {
       console.error('Gagal menyimpan status reminder pengiriman:', error);
     }
+  };
+
+  const handleConfirmToggle = () => {
+    if (!pendingConfirmItem) return;
+    toggleManualDone(pendingConfirmItem.orderKey);
+    setPendingConfirmItem(null);
   };
 
   const todayIso = getTodayIso();
@@ -703,7 +722,7 @@ export default function Reminder({
                       <button
                         type="button"
                         disabled={item.isShipped}
-                        onClick={() => toggleManualDone(item.orderKey)}
+                        onClick={() => setPendingConfirmItem(item)}
                         aria-label={
                           item.isShipped
                             ? 'Pesanan sudah dikirim'
@@ -908,6 +927,98 @@ export default function Reminder({
           </div>
         </div>
       </div>
+
+      {/* Modal Konfirmasi Status Pengiriman */}
+      {pendingConfirmItem && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => setPendingConfirmItem(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reminder-confirm-title"
+            aria-describedby="reminder-confirm-desc"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-4">
+              <div className="space-y-1">
+                <h2
+                  id="reminder-confirm-title"
+                  className="text-base font-bold text-slate-900 dark:text-white"
+                >
+                  {pendingConfirmItem.manualDone
+                    ? 'Aktifkan Kembali Reminder?'
+                    : 'Konfirmasi Pengiriman Pesanan'}
+                </h2>
+                <p
+                  id="reminder-confirm-desc"
+                  className="text-xs text-slate-600 dark:text-slate-300"
+                >
+                  {pendingConfirmItem.manualDone
+                    ? 'Pesanan ini akan dikembalikan ke daftar reminder aktif sesuai batas kirimnya.'
+                    : 'Apakah pesanan ini benar sudah dikirim dan ingin ditandai selesai dari reminder aktif?'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingConfirmItem(null)}
+                aria-label="Tutup konfirmasi"
+                className={`min-h-[44px] min-w-[44px] -mr-2 -mt-2 inline-flex shrink-0 items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white cursor-pointer ${FOCUS_RING}`}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="px-5 py-4">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#081524] p-3.5 space-y-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                    {pendingConfirmItem.soNumber}
+                  </span>
+                  {pendingConfirmItem.noSuratJalan && (
+                    <span className="font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                      SJ: {pendingConfirmItem.noSuratJalan}
+                    </span>
+                  )}
+                </div>
+                <p className="font-semibold text-slate-800 dark:text-slate-200">
+                  {pendingConfirmItem.customer}
+                  {pendingConfirmItem.city ? (
+                    <span className="font-normal text-slate-600 dark:text-slate-300"> ({pendingConfirmItem.city})</span>
+                  ) : null}
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Batas kirim: {formatDateId(pendingConfirmItem.batasIso)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#081524] px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setPendingConfirmItem(null)}
+                className={`min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#081524] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer ${FOCUS_RING}`}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmToggle}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer ${FOCUS_RING} ${
+                  pendingConfirmItem.manualDone
+                    ? 'bg-[#1b2b44] hover:bg-[#142238] dark:bg-sky-600 dark:hover:bg-sky-500'
+                    : 'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500'
+                }`}
+              >
+                <Check className="h-4 w-4" aria-hidden="true" />
+                {pendingConfirmItem.manualDone ? 'Ya, Aktifkan Kembali' : 'Ya, Sudah Dikirim'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
