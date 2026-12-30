@@ -19,7 +19,7 @@ import {
   Boxes,
   FileText
 } from 'lucide-react';
-import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
+import { readExcelFile, exportToExcel, uploadExcelFile } from '../../utils/excelHelper';
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
 import { fetchAllPages } from '../../utils/apiPagination';
 import ReturnModal from '../common/ReturnModal';
@@ -136,6 +136,22 @@ const getActionMeta = (stage, backendStatus = null) => {
   }
 };
 
+const roundVolume = (value) => Math.round((Number(value) || 0) * 100) / 100;
+
+const formatVolumeNumber = (value, maxFractionDigits = 2) => {
+  const numeric = maxFractionDigits === 0 ? Math.round(Number(value) || 0) : roundVolume(value);
+  return numeric.toLocaleString('id-ID', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: maxFractionDigits,
+  });
+};
+
+const formatPrimaryVolume = ({ box = 0, pack = 0, quantity = 0 }) => {
+  if (Number(box) > 0) return { value: formatVolumeNumber(box), unit: 'box' };
+  if (Number(pack) > 0) return { value: formatVolumeNumber(pack), unit: 'pack' };
+  return { value: formatVolumeNumber(quantity, 0), unit: 'pcs' };
+};
+
 const formatWarehouseDate = (value) => {
   if (!value) return '-';
   const date = new Date(String(value).slice(0, 10) + 'T00:00:00');
@@ -163,10 +179,11 @@ const mapIncomingWarehouseOrder = (order) => {
       ? order.detailSalesOrder
       : [];
   const items = extractOrderItems(details);
-  const totalCarton = items.reduce((sum, detail) => sum + detail.carton, 0);
-  const totalPack = items.reduce((sum, detail) => sum + detail.pack, 0);
-  const totalQty = items.reduce((sum, detail) => sum + detail.quantity, 0);
-  const box = totalCarton || totalQty;
+  const totalCarton = roundVolume(items.reduce((sum, detail) => sum + detail.carton, 0));
+  const totalPack = roundVolume(items.reduce((sum, detail) => sum + detail.pack, 0));
+  const totalQty = Math.round(items.reduce((sum, detail) => sum + detail.quantity, 0));
+  const box = totalCarton;
+  const primaryVolume = formatPrimaryVolume({ box, pack: totalPack, quantity: totalQty });
   const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(order.keterangan, '');
 
   return {
@@ -191,7 +208,7 @@ const mapIncomingWarehouseOrder = (order) => {
     statusSub: 'Sales Order baru dari Penjualan',
     progressTitle: noSuratJalan
       ? `Surat jalan ${noSuratJalan}`
-      : '0 / ' + box + ' box diproses',
+      : `0 / ${primaryVolume.value} ${primaryVolume.unit} diproses`,
     progressSub: isiSuratJalan || 'Periksa order sebelum diterima ke antrean Gudang',
     scheduleBadge: 'Tanggal order · ' + formatWarehouseDate(order.tanggal_so),
     scheduleType: 'normal',
@@ -208,10 +225,11 @@ const mapShipmentWarehouseOrder = (shipment) => {
       ? order.detailSalesOrder
       : [];
   const items = extractOrderItems(details);
-  const totalCarton = items.reduce((sum, detail) => sum + detail.carton, 0);
-  const totalPack = items.reduce((sum, detail) => sum + detail.pack, 0);
-  const totalQty = items.reduce((sum, detail) => sum + detail.quantity, 0);
-  const box = totalCarton || totalQty;
+  const totalCarton = roundVolume(items.reduce((sum, detail) => sum + detail.carton, 0));
+  const totalPack = roundVolume(items.reduce((sum, detail) => sum + detail.pack, 0));
+  const totalQty = Math.round(items.reduce((sum, detail) => sum + detail.quantity, 0));
+  const box = totalCarton;
+  const primaryVolume = formatPrimaryVolume({ box, pack: totalPack, quantity: totalQty });
   const isCancelled = order.status === 'Cancelled';
   const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(
     order.keterangan,
@@ -257,7 +275,7 @@ const mapShipmentWarehouseOrder = (shipment) => {
     statusSub: isCancelled ? 'Order dibatalkan di Penjualan' : statusInfo[1],
     progressTitle: noSuratJalan
       ? 'Surat jalan ' + noSuratJalan
-      : box + ' box · ' + statusInfo[1],
+      : `${primaryVolume.value} ${primaryVolume.unit} · ${statusInfo[1]}`,
     progressSub: isiSuratJalan || statusInfo[2],
     scheduleBadge: 'Tanggal order · ' + formatWarehouseDate(order.tanggal_so),
     scheduleType: shipment.status_pengiriman === 'Diperjalanan' && !isCancelled ? 'today' : 'normal',
@@ -289,9 +307,10 @@ const mapSalesOrderForWarehouse = (order) => {
 const mapLocalSalesOrderToWarehouse = (order, idx = 0) => {
   const salesStatus = order?.status || 'Pending';
   const storedStage = order?.warehouseStage || null;
-  const qty = Number(order?.quantity) || 0;
-  const carton = Number(order?.carton) || Number(order?.box) || (qty ? Math.max(1, Math.round(qty / 10)) : 0);
-  const pack = Number(order?.pack) || 0;
+  const qty = Math.round(Number(order?.quantity) || 0);
+  const carton = roundVolume(Number(order?.carton) || Number(order?.box) || 0);
+  const pack = roundVolume(Number(order?.pack) || 0);
+  const primaryVolume = formatPrimaryVolume({ box: carton, pack, quantity: qty });
   const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(
     order?.keterangan || order?.isiSuratJalan || '',
     order?.noSuratJalan || ''
@@ -306,42 +325,42 @@ const mapLocalSalesOrderToWarehouse = (order, idx = 0) => {
   let status = 'Menunggu diterima';
   let statusSub = 'SO baru dari penjualan';
   let scheduleType = 'normal';
-  let progressTitle = `0 / ${carton} box diproses`;
+  let progressTitle = `0 / ${primaryVolume.value} ${primaryVolume.unit} diproses`;
   let progressSub = effectiveIsiSuratJalan || 'Periksa ketersediaan sebelum diterima';
 
   if (salesStatus === 'Batal') {
     stage = 'Batal';
     status = 'Batal';
     statusSub = warehouseInfo.detail || 'Order dibatalkan';
-    progressTitle = `${carton} box dibatalkan`;
+    progressTitle = `${primaryVolume.value} ${primaryVolume.unit} dibatalkan`;
     progressSub = effectiveIsiSuratJalan || 'Dibatalkan dari halaman Penjualan';
   } else if (salesStatus === 'Retur') {
     stage = 'Retur';
     status = 'Retur';
     statusSub = warehouseInfo.detail || 'Menunggu pemeriksaan';
     scheduleType = 'overdue';
-    progressTitle = `${carton} box retur`;
+    progressTitle = `${primaryVolume.value} ${primaryVolume.unit} retur`;
     progressSub = effectiveIsiSuratJalan || 'Cek kondisi barang retur';
   } else if (salesStatus === 'Selesai') {
     stage = 'Selesai';
     status = 'Selesai';
     statusSub = warehouseInfo.detail || 'Selesai dikirim gudang';
-    progressTitle = `${carton} box selesai dikirim`;
+    progressTitle = `${primaryVolume.value} ${primaryVolume.unit} selesai dikirim`;
     progressSub = effectiveIsiSuratJalan || 'Order telah selesai';
   } else if (salesStatus === 'Terkirim' || salesStatus === 'Terkirim (Lunas)' || salesStatus === 'Terkirim (Belum Lunas)') {
     stage = 'Dikirim';
     status = salesStatus;
     statusSub = 'Dalam pengiriman';
     scheduleType = 'today';
-    progressTitle = noSuratJalan ? `Surat jalan ${noSuratJalan}` : `${carton} box dikirim`;
+    progressTitle = noSuratJalan ? `Surat jalan ${noSuratJalan}` : `${primaryVolume.value} ${primaryVolume.unit} dikirim`;
     progressSub = effectiveIsiSuratJalan || 'Pesanan dalam perjalanan';
   } else if (storedStage === 'Disiapkan' || storedStage === 'Siap kirim') {
     stage = storedStage;
     status = storedStage;
     statusSub = storedStage === 'Siap kirim' ? 'Dikemas & diperiksa' : 'Picking berlangsung';
     progressTitle = storedStage === 'Siap kirim'
-      ? `${carton} / ${carton} box siap`
-      : `0 / ${carton} box siap`;
+      ? `${primaryVolume.value} / ${primaryVolume.value} ${primaryVolume.unit} siap`
+      : `0 / ${primaryVolume.value} ${primaryVolume.unit} siap`;
     progressSub = effectiveIsiSuratJalan || (storedStage === 'Siap kirim'
       ? 'Siap dikirim dari gudang'
       : 'Sedang disiapkan oleh tim gudang');
@@ -466,7 +485,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
   const usesSalesReadApi = Boolean(user?.token) && !usesWarehouseApi;
   const usesApi = usesWarehouseApi || usesSalesReadApi;
   const canManageWarehouse = !user?.token || usesWarehouseApi;
-  const canReadMasterBarang = Boolean(user?.token) && ['penjualan', 'admin'].includes(division);
+  const canReadMasterBarang = Boolean(user?.token) && ['penjualan', 'gudang', 'admin'].includes(division);
   const canEditMasterBarang = Boolean(user?.token) && division === 'admin';
   const warehouseCacheKey = `${division || 'guest'}:${user?.id ?? user?.email ?? user?.username ?? 'authenticated'}`;
   const warehouseStorageKey = `kiky_warehouse_api_cache_v1_${encodeURIComponent(warehouseCacheKey)}`;
@@ -742,22 +761,13 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
     setIsImporting(true);
     try {
       if (user?.token) {
-        const formData = new FormData();
-        formData.append('file_excel', file);
         const endpoint = usesWarehouseApi ? '/api/gudang/import-barang' : '/api/import/barang';
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${user.token}`,
-          },
-          body: formData,
-        });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok || !payload?.status) {
-          const firstErr = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
-          throw new Error(firstErr || payload?.message || 'Gagal mengimpor file barang ke server.');
-        }
+        const payload = await uploadExcelFile(
+          endpoint,
+          file,
+          user.token,
+          'Gagal mengimpor file barang ke server.'
+        );
         setViewMode('barang');
         setCurrentPage(1);
         if (canReadMasterBarang) {
@@ -1126,22 +1136,28 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
     const activeOrders = orders.filter((o) => o.stage !== 'Batal');
     const batalCount = orders.filter((o) => o.stage === 'Batal').length;
     const totalOrders = orders.length;
-    const totalBox = activeOrders.reduce((acc, o) => acc + o.box, 0);
-    const returBox = activeOrders.filter((o) => o.stage === 'Retur').reduce((acc, o) => acc + o.box, 0);
-    const regularBox = totalBox - returBox;
+    const totalBox = roundVolume(activeOrders.reduce((acc, o) => acc + (Number(o.box) || 0), 0));
+    const totalPack = roundVolume(activeOrders.reduce((acc, o) => acc + (Number(o.pack) || 0), 0));
+    const totalQty = Math.round(activeOrders.reduce((acc, o) => acc + (Number(o.quantity) || 0), 0));
+    const returBox = roundVolume(
+      activeOrders.filter((o) => o.stage === 'Retur').reduce((acc, o) => acc + (Number(o.box) || 0), 0)
+    );
+    const regularBox = roundVolume(Math.max(0, totalBox - returBox));
 
     const queueStages = ['Penerimaan', 'Disiapkan', 'Siap kirim'];
     const queueOrders = activeOrders.filter((o) => queueStages.includes(o.stage));
-    const queueBox = queueOrders.reduce((acc, o) => acc + o.box, 0);
+    const queueBox = roundVolume(queueOrders.reduce((acc, o) => acc + (Number(o.box) || 0), 0));
 
     const shippingOrders = activeOrders.filter((o) => o.stage === 'Dikirim');
-    const shippingBox = shippingOrders.reduce((acc, o) => acc + o.box, 0);
+    const shippingBox = roundVolume(shippingOrders.reduce((acc, o) => acc + (Number(o.box) || 0), 0));
 
     return {
       totalOrders,
       activeCount: activeOrders.length,
       batalCount,
       totalBox,
+      totalPack,
+      totalQty,
       returBox,
       regularBox,
       queueCount: queueOrders.length,
@@ -1353,37 +1369,38 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
           <div className="bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-800 rounded-lg p-4">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Sales Order</p>
             <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-              {stats.activeCount} <span className="text-xs font-normal text-slate-400">order</span>
+              {stats.activeCount.toLocaleString('id-ID')} <span className="text-xs font-normal text-slate-400">order</span>
             </p>
             <p className="text-[11px] text-slate-400 mt-1">
-              {stats.batalCount > 0 ? `${stats.batalCount} order dibatalkan` : 'Order aktif dari penjualan'}
+              {stats.batalCount > 0 ? `${stats.batalCount.toLocaleString('id-ID')} order dibatalkan` : 'Order aktif dari penjualan'}
             </p>
           </div>
 
           <div className="bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-800 rounded-lg p-4">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Volume</p>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Order Selesai &amp; Retur</p>
             <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-              {stats.totalBox} <span className="text-xs font-normal text-slate-400">box</span>
+              {(stats.stageCounts.Selesai ?? 0).toLocaleString('id-ID')}{' '}
+              <span className="text-xs font-normal text-slate-400">order</span>
             </p>
             <p className="text-[11px] text-slate-400 mt-1">
-              {stats.regularBox} pesanan · {stats.returBox} retur
+              {(stats.stageCounts.Retur ?? 0).toLocaleString('id-ID')} retur · {stats.batalCount.toLocaleString('id-ID')} batal
             </p>
           </div>
 
           <div className="bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-800 rounded-lg p-4">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Antrean Gudang</p>
             <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-              {stats.queueCount} <span className="text-xs font-normal text-slate-400">order</span>
+              {stats.queueCount.toLocaleString('id-ID')} <span className="text-xs font-normal text-slate-400">order</span>
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">{stats.queueBox} box dalam proses</p>
+            <p className="text-[11px] text-slate-400 mt-1">{formatVolumeNumber(stats.queueBox)} box dalam proses</p>
           </div>
 
           <div className="bg-white dark:bg-[#0b1b2d] border border-slate-200 dark:border-slate-800 rounded-lg p-4">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Dalam Pengiriman</p>
             <p className="text-2xl font-bold text-slate-900 dark:text-white mt-1">
-              {stats.shippingBox} <span className="text-xs font-normal text-slate-400">box</span>
+              {stats.shippingCount.toLocaleString('id-ID')} <span className="text-xs font-normal text-slate-400">order</span>
             </p>
-            <p className="text-[11px] text-slate-400 mt-1">{stats.shippingCount} order dalam perjalanan</p>
+            <p className="text-[11px] text-slate-400 mt-1">{formatVolumeNumber(stats.shippingBox)} box dalam perjalanan</p>
           </div>
         </div>
 
@@ -1594,16 +1611,33 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                           </td>
 
                           <td className="py-3.5 px-4 whitespace-nowrap font-semibold text-slate-900 dark:text-white">
-                            <div>
-                              {ord.box} <span className="font-normal text-slate-400">box</span>
-                            </div>
-                            {(ord.quantity > 0 || ord.pack > 0) && (
-                              <div className="text-[11px] font-normal text-slate-400 mt-0.5">
-                                {ord.pack > 0 ? `${ord.pack.toLocaleString('id-ID')} pack` : ''}
-                                {ord.pack > 0 && ord.quantity > 0 ? ' · ' : ''}
-                                {ord.quantity > 0 ? `${ord.quantity.toLocaleString('id-ID')} pcs` : ''}
-                              </div>
-                            )}
+                            {(() => {
+                              const primaryVolume = formatPrimaryVolume(ord);
+                              return (
+                                <>
+                                  <div>
+                                    {primaryVolume.value}{' '}
+                                    <span className="font-normal text-slate-400">{primaryVolume.unit}</span>
+                                  </div>
+                                  {(ord.quantity > 0 || ord.pack > 0) && (
+                                    <div className="text-[11px] font-normal text-slate-400 mt-0.5">
+                                      {ord.pack > 0 && primaryVolume.unit !== 'pack'
+                                        ? `${formatVolumeNumber(ord.pack)} pack`
+                                        : ''}
+                                      {ord.pack > 0 &&
+                                        primaryVolume.unit !== 'pack' &&
+                                        ord.quantity > 0 &&
+                                        primaryVolume.unit !== 'pcs'
+                                        ? ' · '
+                                        : ''}
+                                      {ord.quantity > 0 && primaryVolume.unit !== 'pcs'
+                                        ? `${formatVolumeNumber(ord.quantity, 0)} pcs`
+                                        : ''}
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </td>
 
                           <td className="py-3.5 px-4">
@@ -1857,9 +1891,9 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                 <div>
                   <p className="text-slate-400">Volume</p>
                   <p className="font-semibold text-slate-800 dark:text-slate-100 mt-0.5">
-                    {selectedOrder.box} box
-                    {selectedOrder.pack > 0 ? ` · ${selectedOrder.pack.toLocaleString('id-ID')} pack` : ''}
-                    {selectedOrder.quantity > 0 ? ` · ${selectedOrder.quantity.toLocaleString('id-ID')} pcs` : ''}
+                    {formatVolumeNumber(selectedOrder.box)} box
+                    {selectedOrder.pack > 0 ? ` · ${formatVolumeNumber(selectedOrder.pack)} pack` : ''}
+                    {selectedOrder.quantity > 0 ? ` · ${formatVolumeNumber(selectedOrder.quantity, 0)} pcs` : ''}
                   </p>
                 </div>
                 <div>
@@ -1922,13 +1956,15 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                           </p>
                           {item.stok_tersedia && (
                             <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                              Stok: {item.stok_tersedia.carton} box · {item.stok_tersedia.pack} pack · {item.stok_tersedia.quantity} pcs
+                              Stok: {formatVolumeNumber(item.stok_tersedia.carton)} box · {formatVolumeNumber(item.stok_tersedia.pack)} pack · {formatVolumeNumber(item.stok_tersedia.quantity, 0)} pcs
                             </p>
                           )}
                         </div>
                         <div className="text-right whitespace-nowrap">
                           <span className="text-[11px] text-slate-600 dark:text-slate-300">
-                            {item.carton > 0 ? `${item.carton} box` : `${item.qty_diminta ?? item.quantity} ${item.satuan || 'pcs'}`}
+                            {item.carton > 0
+                              ? `${formatVolumeNumber(item.carton)} box`
+                              : `${formatVolumeNumber(item.qty_diminta ?? item.quantity, 0)} ${item.satuan || 'pcs'}`}
                           </span>
                           {item.status_stok && (
                             <div className={`text-[10px] font-semibold ${item.status_stok === 'Cukup' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
@@ -2085,7 +2121,14 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
                         {o.itemDesc ? ` · ${o.itemDesc}` : ''}
                       </p>
                     </div>
-                    <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">{o.box} box</span>
+                    {(() => {
+                      const primaryVolume = formatPrimaryVolume(o);
+                      return (
+                        <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                          {primaryVolume.value} {primaryVolume.unit}
+                        </span>
+                      );
+                    })()}
                   </div>
                 ))
               ) : (

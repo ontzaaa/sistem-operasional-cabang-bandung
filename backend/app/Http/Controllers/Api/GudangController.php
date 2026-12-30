@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\PengirimanGudang;
 use App\Models\SalesOrder;
+use App\Services\SuratJalanNumberService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -344,14 +345,15 @@ class GudangController extends Controller
             }
 
             // Catat timestamp per tahap & generate Surat Jalan saat Siap_Kirim
+            $sjService = app(SuratJalanNumberService::class);
             match ($statusTujuan) {
                 'Proses_Picking' => $updateData['waktu_picking'] = now(),
                 'Proses_Packing' => $updateData['waktu_packing'] = now(),
                 'Siap_Kirim'     => $updateData['nomor_surat_jalan'] =
-                    $pengiriman->nomor_surat_jalan ?? $this->generateNomorSuratJalan(),
+                    $sjService->resolveForShipment($pengiriman),
                 'Diperjalanan'   => $updateData += [
                     'waktu_kirim'       => now(),
-                    'nomor_surat_jalan' => $pengiriman->nomor_surat_jalan ?? $this->generateNomorSuratJalan(),
+                    'nomor_surat_jalan' => $sjService->resolveForShipment($pengiriman),
                 ],
                 'Selesai'        => $updateData['waktu_selesai'] = now(),
             };
@@ -456,23 +458,10 @@ class GudangController extends Controller
     }
 
     // =========================================================================
-    // PRIVATE — Generate nomor Surat Jalan unik (SJ-YYYYMMDD-0001)
+    // PRIVATE — Generate nomor Surat Jalan meneruskan urutan terakhir yang tercatat
     // =========================================================================
     private function generateNomorSuratJalan(): string
     {
-        $tanggalNomor = now()->format('Ymd');
-        $prefix       = 'SJ-' . $tanggalNomor . '-';
-
-        DB::select('SELECT pg_advisory_xact_lock(?)', [crc32($prefix)]);
-
-        $nomorTerakhir = PengirimanGudang::where('nomor_surat_jalan', 'like', $prefix . '%')
-            ->orderByDesc('nomor_surat_jalan')
-            ->value('nomor_surat_jalan');
-
-        $nomorUrut = $nomorTerakhir
-            ? ((int) substr($nomorTerakhir, strlen($prefix))) + 1
-            : 1;
-
-        return $prefix . str_pad($nomorUrut, 4, '0', STR_PAD_LEFT);
+        return app(SuratJalanNumberService::class)->generateNext();
     }
 }

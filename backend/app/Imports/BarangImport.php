@@ -6,13 +6,32 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Concerns\ToCollection;
+use Maatwebsite\Excel\Concerns\WithColumnLimit;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Concerns\WithHeadingRow;
+use Maatwebsite\Excel\Concerns\WithReadFilter;
 use Maatwebsite\Excel\Events\AfterImport;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Reader\IReadFilter;
 use RuntimeException;
 
-class BarangImport implements ToCollection, WithHeadingRow, WithEvents
+class BarangImport implements ToCollection, WithHeadingRow, WithEvents, WithColumnLimit, WithReadFilter
 {
+    public function endColumn(): string
+    {
+        return 'AZ';
+    }
+
+    public function readFilter(): IReadFilter
+    {
+        return new class implements IReadFilter {
+            public function readCell(string $columnAddress, int $row, string $worksheetName = ''): bool
+            {
+                return Coordinate::columnIndexFromString($columnAddress) <= 52;
+            }
+        };
+    }
+
     /** @var array<string, array<string, mixed>> */
     private array $items = [];
 
@@ -134,6 +153,8 @@ class BarangImport implements ToCollection, WithHeadingRow, WithEvents
             throw new RuntimeException('Data barang pada file Excel kosong atau kolom KODE tidak ditemukan.');
         }
 
+        $this->disambiguateDuplicateNames();
+
         $now = now();
         $rowsWithPack = [];
         $rowsWithoutPack = [];
@@ -191,6 +212,56 @@ class BarangImport implements ToCollection, WithHeadingRow, WithEvents
             'total_baris'    => $this->barisDiproses,
             'total_sheet'    => $this->sheetsProcessed,
         ];
+    }
+
+    private function disambiguateDuplicateNames(): void
+    {
+        $normLoose = static fn (string $name): string => preg_replace('/[^A-Z0-9]/', '', strtoupper(trim($name))) ?? '';
+
+        $incomingKodes = array_keys($this->items);
+        $usedLooseNames = [];
+
+        $existingOtherNames = DB::table('barang')
+            ->whereNotIn('kode_barang', $incomingKodes)
+            ->pluck('nama_barang');
+        foreach ($existingOtherNames as $existingName) {
+            $usedLooseNames[$normLoose((string) $existingName)] = true;
+        }
+
+        $groups = [];
+        foreach ($this->items as $kode => $item) {
+            $groups[$normLoose((string) $item['nama_barang'])][] = $kode;
+        }
+
+        foreach ($groups as $baseKey => $kodes) {
+            if (count($kodes) === 1 && !isset($usedLooseNames[$baseKey])) {
+                $usedLooseNames[$baseKey] = true;
+                continue;
+            }
+
+            sort($kodes);
+            $boxSizes = array_unique(array_map(fn (string $k) => (int) $this->items[$k]['isi_per_box'], $kodes));
+            $useBoxDiff = count($boxSizes) > 1;
+
+            foreach ($kodes as $idx => $kode) {
+                $baseName = $this->items[$kode]['nama_barang'];
+                if ($idx === 0 && !isset($usedLooseNames[$baseKey]) && !$useBoxDiff) {
+                    $usedLooseNames[$baseKey] = true;
+                    continue;
+                }
+
+                $candidate = $useBoxDiff
+                    ? "{$baseName} (@{$this->items[$kode]['isi_per_box']})"
+                    : "{$baseName} ({$kode})";
+
+                if (isset($usedLooseNames[$normLoose($candidate)])) {
+                    $candidate = "{$baseName} ({$kode})";
+                }
+
+                $this->items[$kode]['nama_barang'] = $candidate;
+                $usedLooseNames[$normLoose($candidate)] = true;
+            }
+        }
     }
 
     private function cleanString(mixed $value): ?string

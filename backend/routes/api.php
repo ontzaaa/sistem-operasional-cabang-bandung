@@ -64,8 +64,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/master/customers',       [MasterDataController::class, 'customers']);
         Route::post('/master/customers',      [MasterDataController::class, 'storeCustomer']);
         Route::put('/master/customers/{id}',  [MasterDataController::class, 'updateCustomer']);
-        Route::get('/master/barang',          [MasterDataController::class, 'barang']);
         Route::put('/master/barang/{id}',     [MasterDataController::class, 'updateBarang']);
+    });
+
+    // --------------------------------------------------------
+    // MASTER BARANG (Baca untuk Penjualan, Gudang, dan Admin)
+    // --------------------------------------------------------
+    Route::middleware('divisi:penjualan,gudang,admin')->group(function () {
+        Route::get('/master/barang', [MasterDataController::class, 'barang']);
     });
 
     // --------------------------------------------------------

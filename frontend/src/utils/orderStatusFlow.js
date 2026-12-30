@@ -167,11 +167,79 @@ export const serializeSuratJalanNotes = (noSuratJalan = '', isiSuratJalan = '') 
   return isi;
 };
 
-export const parseSuratJalanNotes = (keterangan = '', shipmentNomorSuratJalan = '') => {
+export const parseSuratJalanNotes = (keterangan = '', shipmentNomorSuratJalan = '', explicitNoPo = '') => {
   const raw = String(keterangan || '').trim();
-  const match = raw.match(/^\[Surat Jalan:\s*([^\]]+)\]\s*(.*)$/s);
-  const parsedNo = match ? match[1].trim() : '';
-  const isiSuratJalan = match ? match[2].trim() : raw;
+  const sjMatch = raw.match(/^\[Surat Jalan:\s*([^\]]+)\]\s*(.*)$/s);
+  const parsedNo = sjMatch ? sjMatch[1].trim() : '';
+  const bodyAfterSj = sjMatch ? sjMatch[2].trim() : raw;
+
+  // Pisahkan prefix lama "PO: <nomor>" jika masih ada di keterangan agar tidak masuk ke Isi Surat Jalan
+  let parsedNoPo = '';
+  let isiSuratJalan = bodyAfterSj;
+  const poMatch = bodyAfterSj.match(/^PO:\s*([^|\n]+?)(?:\s*\|\s*(.*))?$/is);
+  if (poMatch) {
+    parsedNoPo = poMatch[1].trim();
+    isiSuratJalan = (poMatch[2] || '').trim();
+  }
+
   const noSuratJalan = String(shipmentNomorSuratJalan || parsedNo || '').trim();
-  return { noSuratJalan, isiSuratJalan };
+  const noPo = String(explicitNoPo || parsedNoPo || '').trim();
+  return { noSuratJalan, isiSuratJalan, noPo };
+};
+
+/**
+ * Menghitung No. Surat Jalan berikutnya dari data No. Surat Jalan terakhir yang tercatat.
+ * Mengabaikan nilai yang tidak berakhiran angka urut (misal "SJ-2026-") dan mencegah bentrok duplikat.
+ */
+export const getNextSuratJalanFromOrders = (orders = []) => {
+  const usedSet = new Set();
+  const validEntries = [];
+
+  (Array.isArray(orders) ? orders : []).forEach((order, index) => {
+    const { noSuratJalan: parsedFromKet } = parseSuratJalanNotes(
+      order?.keterangan,
+      order?.noSuratJalan || order?.nomor_surat_jalan
+    );
+    const candidate = String(order?.noSuratJalan || parsedFromKet || '').trim();
+    if (!candidate) return;
+
+    usedSet.add(candidate.toUpperCase());
+    if (/^(.*?)(\d+)$/.test(candidate)) {
+      const timeScore = Date.parse(order?.updatedAt || order?.rawDate || '') || 0;
+      const numericId = Number(order?.backendId || 0);
+      validEntries.push({
+        candidate,
+        timeScore,
+        numericId,
+        index,
+      });
+    }
+  });
+
+  let lastRecorded = '';
+  if (validEntries.length > 0) {
+    // Urutkan dari yang paling baru tercatat; jika tanggal/id sama, urutan awal list (orders terbaru di atas) menang
+    validEntries.sort((a, b) => {
+      if (b.numericId !== a.numericId) return b.numericId - a.numericId;
+      if (b.timeScore !== a.timeScore) return b.timeScore - a.timeScore;
+      return a.index - b.index;
+    });
+    lastRecorded = validEntries[0].candidate;
+  }
+
+  const match = lastRecorded.match(/^(.*?)(\d+)$/);
+  const prefix = match ? match[1] : `SJ-${new Date().getFullYear()}-`;
+  const padLength = match ? match[2].length : 3;
+  let nextNum = match ? Number(match[2]) + 1 : 1;
+
+  let nextNumber;
+  do {
+    nextNumber = `${prefix}${String(nextNum).padStart(padLength, '0')}`;
+    nextNum += 1;
+  } while (usedSet.has(nextNumber.toUpperCase()));
+
+  return {
+    lastRecorded,
+    nextNumber,
+  };
 };
