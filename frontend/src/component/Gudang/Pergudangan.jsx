@@ -22,7 +22,6 @@ import {
 import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
 import { fetchAllPages } from '../../utils/apiPagination';
-import { dataBarangSample } from './dataBarangSample';
 import ReturnModal from '../common/ReturnModal';
 import {
   PENJUALAN_STATUSES,
@@ -514,7 +513,7 @@ export default function Pergudangan({ user = { name: 'Andi Wijaya' }, onBack }) 
   const [returnTargetOrder, setReturnTargetOrder] = useState(null);
   const [showPickingModal, setShowPickingModal] = useState(false);
 
-  const [dataBarang, setDataBarang] = useState(dataBarangSample);
+  const [dataBarang, setDataBarang] = useState([]);
   const [barangLoading, setBarangLoading] = useState(false);
   const [editingBarang, setEditingBarang] = useState(null);
   const [barangEditForm, setBarangEditForm] = useState({
