@@ -15,9 +15,11 @@ import {
   ChevronLeft,
   FileSpreadsheet,
   CheckCircle2,
+  Trash2,
+  AlertTriangle,
   X
 } from 'lucide-react';
-import { readExcelFile, exportToExcel } from '../../utils/excelHelper';
+import { readExcelFile, exportToExcel, uploadExcelFile } from '../../utils/excelHelper';
 import { readPersistentCache, writePersistentCache } from '../../utils/persistentCache';
 import { fetchAllPages } from '../../utils/apiPagination';
 import ReturnModal from '../common/ReturnModal';
@@ -63,6 +65,38 @@ const getFormattedDateInfo = (dateInput = new Date()) => {
   return { isoDate, month, detailDate };
 };
 
+const roundMetric = (value) => Math.round((Number(value) || 0) * 100) / 100;
+
+const createOrderItemFromBarang = (barang = null, qtyInput = '1') => {
+  const rowKey = `row-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  if (!barang) {
+    return {
+      rowKey,
+      backendBarangId: '',
+      itemNo: '',
+      itemDesc: '',
+      quantity: qtyInput,
+      carton: '',
+      pack: '',
+      harga: '',
+    };
+  }
+  const { packPerCarton, isiPerPack } = getBarangPackaging(barang);
+  const qtyNum = Number(qtyInput) > 0 ? Number(qtyInput) : 1;
+  const packNum = roundMetric(qtyNum / isiPerPack);
+  const cartonNum = roundMetric(packNum / packPerCarton);
+  return {
+    rowKey,
+    backendBarangId: String(barang.id),
+    itemNo: barang.kode_barang || '',
+    itemDesc: barang.nama_barang || '',
+    quantity: String(qtyNum),
+    carton: String(cartonNum),
+    pack: String(packNum),
+    harga: barang.harga ? String(barang.harga) : '',
+  };
+};
+
 const getBarangPackaging = (barang) => {
   const packPerCarton = Number(barang?.pack_per_carton) >= 1 ? Number(barang.pack_per_carton) : 1;
   const isiPerPack = Number(barang?.isi_per_pack) >= 1
@@ -85,9 +119,10 @@ const mapBackendSalesOrder = (so, fallbackSalesperson = '-') => {
   const unitPrice = Number(firstDetail.harga ?? firstDetail.barang?.harga ?? 0);
   const totalAmount = Number(so.grand_total ?? so.subtotal ?? totalQty * unitPrice);
   const shipment = so?.pengiriman_gudang || so?.pengirimanGudang || {};
-  const { noSuratJalan, isiSuratJalan } = parseSuratJalanNotes(
+  const { noSuratJalan, isiSuratJalan, noPo } = parseSuratJalanNotes(
     so?.keterangan,
-    shipment?.nomor_surat_jalan
+    shipment?.nomor_surat_jalan,
+    so?.no_po
   );
   const paymentStatus = so?.status_pembayaran || 'Belum_Lunas';
   const hasReturn = Array.isArray(so?.sales_order_returns) && so.sales_order_returns.length > 0;
@@ -106,6 +141,11 @@ const mapBackendSalesOrder = (so, fallbackSalesperson = '-') => {
     backendStatus: so.status,
     backendShipmentId: shipment.id || null,
     backendShipmentStatus: shipment.status_pengiriman || null,
+    hasWarehouseAction: Boolean(
+      shipment?.petugas_id ||
+      shipment?.waktu_picking ||
+      shipment?.waktu_packing
+    ),
     paymentStatus,
     backendCustomerId: String(so.customer_id || so.customer?.id || ''),
     id: so.nomor_so || `SO-${so.id}`,
@@ -113,6 +153,7 @@ const mapBackendSalesOrder = (so, fallbackSalesperson = '-') => {
     customer: so.customer?.nama_pelanggan || '-',
     city: so.customer?.kota || 'Bandung',
     invoice: so.nomor_so || `SO-${so.id}`,
+    noPo,
     rawDate: dateInfo.isoDate,
     month: dateInfo.month,
     detailDate: dateInfo.detailDate,
@@ -126,6 +167,7 @@ const mapBackendSalesOrder = (so, fallbackSalesperson = '-') => {
       carton: Number(detail.carton) || 0,
       pack: Number(detail.pack) || 0,
       harga: Number(detail.harga ?? detail.barang?.harga ?? 0),
+      subtotal: Number(detail.subtotal ?? (Number(detail.quantity) || 0) * Number(detail.harga ?? detail.barang?.harga ?? 0)),
     })),
     itemNo: details.map((detail) => detail.barang?.kode_barang).filter(Boolean).join(', ') || '-',
     itemDesc: details.length > 1
@@ -552,21 +594,16 @@ export default function PenjualanPage({
     const { isoDate, month, detailDate } = getFormattedDateInfo();
     return {
       backendCustomerId: '',
-      backendBarangId: '',
       customerId: '',
       customer: '',
       city: 'Bandung',
       invoice: '',
+      noPo: '',
       rawDate: isoDate,
       month,
       detailDate,
       salesman: user?.name || 'Andi Wijaya',
-      itemNo: '',
-      itemDesc: '',
-      quantity: '',
-      carton: '',
-      pack: '',
-      harga: '',
+      items: [createOrderItemFromBarang(null, '1')],
       noSuratJalan: '',
       isiSuratJalan: '',
       status: 'Pending',
@@ -577,6 +614,9 @@ export default function PenjualanPage({
   const barangFileInputRef = useRef(null);
   const [isImportingBarang, setIsImportingBarang] = useState(false);
   const [returnTargetOrder, setReturnTargetOrder] = useState(null);
+  const [deleteTargetOrder, setDeleteTargetOrder] = useState(null);
+  const [isDeletingOrder, setIsDeletingOrder] = useState(false);
+  const [deleteOrderError, setDeleteOrderError] = useState('');
 
   useEffect(() => {
     if (!authToken) return;
@@ -849,11 +889,12 @@ export default function PenjualanPage({
         if (!editingOrderId && (nextCustomers.length > 0 || nextBarang.length > 0)) {
           setNewOrderForm((prev) => {
             const defaultCust = !prev.backendCustomerId ? nextCustomers[0] : null;
-            const defaultBrg = !prev.backendBarangId ? nextBarang[0] : null;
+            const currentItems = Array.isArray(prev.items) && prev.items.length > 0
+              ? prev.items
+              : [createOrderItemFromBarang(null, '1')];
+            const firstItemEmpty = !currentItems[0]?.backendBarangId && !currentItems[0]?.itemNo;
+            const defaultBrg = firstItemEmpty ? nextBarang[0] : null;
             if (!defaultCust && !defaultBrg) return prev;
-            const { packPerCarton, isiPerPack } = getBarangPackaging(defaultBrg);
-            const cartonVal = Math.max(1, Number(prev.carton) || 1);
-            const packVal = cartonVal * packPerCarton;
             return {
               ...prev,
               ...(defaultCust ? {
@@ -863,13 +904,10 @@ export default function PenjualanPage({
                 city: defaultCust.kota || 'Bandung',
               } : {}),
               ...(defaultBrg ? {
-                backendBarangId: String(defaultBrg.id),
-                itemNo: defaultBrg.kode_barang,
-                itemDesc: defaultBrg.nama_barang,
-                carton: String(cartonVal),
-                pack: String(packVal),
-                quantity: String(packVal * isiPerPack),
-                harga: defaultBrg.harga ? String(defaultBrg.harga) : '',
+                items: [
+                  createOrderItemFromBarang(defaultBrg, currentItems[0]?.quantity || '1'),
+                  ...currentItems.slice(1),
+                ],
               } : {}),
             };
           });
@@ -946,25 +984,15 @@ export default function PenjualanPage({
         throw new Error('Akun login hanya dapat mengimpor file .xlsx atau .xls agar data tersimpan ke database.');
       }
       if (authToken && (ext === 'xlsx' || ext === 'xls')) {
-        const formData = new FormData();
-        formData.append('file_excel', file);
-
-        const response = await fetch('/api/import/sales-orders', {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: formData,
-        });
-
-        const payload = await response.json().catch(() => ({}));
-
-        if (!response.ok || !payload.status) {
-          throw new Error(payload.error || payload.message || 'Gagal mengimpor file Excel ke server.');
-        }
+        const payload = await uploadExcelFile(
+          '/api/import/sales-orders',
+          file,
+          authToken,
+          'Gagal mengimpor file Excel ke server.'
+        );
 
         await fetchBackendSalesOrders();
+        setMasterRefreshTick((value) => value + 1);
         setCurrentPage(1);
         setImportNotification({
           type: 'success',
@@ -1130,21 +1158,12 @@ export default function PenjualanPage({
     setMasterDataError('');
     setCreateOrderError('');
     try {
-      const formData = new FormData();
-      formData.append('file_excel', file);
-      const response = await fetch('/api/import/barang', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: formData,
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload?.status) {
-        const validationMsg = payload?.errors ? Object.values(payload.errors).flat()[0] : null;
-        throw new Error(validationMsg || payload?.error || payload?.message || 'Gagal mengimpor master barang.');
-      }
+      const payload = await uploadExcelFile(
+        '/api/import/barang',
+        file,
+        authToken,
+        'Gagal mengimpor master barang.'
+      );
       setMasterRefreshTick((value) => value + 1);
       setImportNotification({
         type: 'success',
@@ -1159,39 +1178,29 @@ export default function PenjualanPage({
     }
   };
 
-  // Buka dialog Buat Baru dan auto-generate nomor SO / Customer + tanggal otomatis
+  // Buka dialog Buat Baru: No. Invoice, No. PO, dan No. Surat Jalan diisi manual oleh user.
   const handleOpenCreateModal = () => {
     if (!canEditSales) return;
     setEditingOrderId(null);
-    const nextNum = orders.length + 1;
-    const autoInvoice = `SO-2026-${String(nextNum).padStart(3, '0')}`;
-    const autoCustId = `CUST-${String(nextNum).padStart(3, '0')}`;
+
+    const autoCustId = `CUST-${String(orders.length + 1).padStart(3, '0')}`;
     const { isoDate, month, detailDate } = getFormattedDateInfo();
     const defaultCust = masterCustomers[0] || null;
     const defaultBrg = masterBarang[0] || null;
-    const { packPerCarton: defaultPackPerCarton, isiPerPack: defaultIsiPerPack } = getBarangPackaging(defaultBrg);
-    const defaultCarton = 1;
-    const defaultPack = defaultCarton * defaultPackPerCarton;
-    const defaultQty = defaultPack * defaultIsiPerPack;
 
     setNewOrderForm({
       backendCustomerId: defaultCust ? String(defaultCust.id) : '',
-      backendBarangId: defaultBrg ? String(defaultBrg.id) : '',
       customerId: defaultCust ? defaultCust.kode_pelanggan : autoCustId,
       customer: defaultCust ? defaultCust.nama_pelanggan : '',
       city: defaultCust?.kota || 'Bandung',
-      invoice: autoInvoice,
+      invoice: '',
+      noPo: '',
       rawDate: isoDate,
       month,
       detailDate,
       salesman: user?.name || 'Andi Wijaya',
-      itemNo: defaultBrg ? defaultBrg.kode_barang : '',
-      itemDesc: defaultBrg ? defaultBrg.nama_barang : '',
-      quantity: defaultBrg ? String(defaultQty) : '',
-      carton: defaultBrg ? String(defaultCarton) : '',
-      pack: defaultBrg ? String(defaultPack) : '',
-      harga: defaultBrg?.harga ? String(defaultBrg.harga) : '',
-      noSuratJalan: `SJ-2026-${String(nextNum).padStart(3, '0')}`,
+      items: [createOrderItemFromBarang(defaultBrg, '1')],
+      noSuratJalan: '',
       isiSuratJalan: '',
       status: 'Pending',
     });
@@ -1222,10 +1231,23 @@ export default function PenjualanPage({
     }
   };
 
+  const canOrderBeEdited = (order) => {
+    if (!canEditSales || !order?.backendId) return false;
+    if (order.backendStatus === 'Cancelled' || order.status === 'Batal') return false;
+    if (order.hasWarehouseAction) return false;
+    return Array.isArray(order.details) && order.details.length >= 1;
+  };
+
   const handleOpenEditModal = (order) => {
-    const detail = order.details?.[0];
-    if (!order.backendId || order.backendStatus !== 'Submitted' || order.details?.length !== 1) return;
-    if (!order.backendCustomerId || !detail?.backendBarangId) {
+    const details = Array.isArray(order.details) ? order.details : [];
+    if (!canOrderBeEdited(order)) {
+      setImportNotification({
+        type: 'error',
+        message: 'Sales Order yang sudah dibatalkan atau diproses oleh petugas Gudang tidak dapat diedit.',
+      });
+      return;
+    }
+    if (!order.backendCustomerId || details.some((d) => !d?.backendBarangId)) {
       setImportNotification({
         type: 'error',
         message: 'Data pelanggan atau barang tidak lengkap sehingga Sales Order ini tidak dapat diedit.',
@@ -1236,21 +1258,25 @@ export default function PenjualanPage({
     setEditingOrderId(String(order.backendId));
     setNewOrderForm({
       backendCustomerId: order.backendCustomerId,
-      backendBarangId: detail.backendBarangId,
       customerId: order.customerId,
       customer: order.customer,
       city: order.city || 'Bandung',
       invoice: order.invoice,
+      noPo: order.noPo || '',
       rawDate: order.rawDate,
       month: order.month,
       detailDate: order.detailDate,
       salesman: order.salesman,
-      itemNo: detail.itemNo,
-      itemDesc: detail.itemDesc,
-      quantity: String(detail.quantity || ''),
-      carton: String(detail.carton || ''),
-      pack: String(detail.pack || ''),
-      harga: String(detail.harga || ''),
+      items: details.map((detail, idx) => ({
+        rowKey: `edit-${detail.detailId || idx}-${detail.backendBarangId}`,
+        backendBarangId: String(detail.backendBarangId),
+        itemNo: detail.itemNo || '',
+        itemDesc: detail.itemDesc || '',
+        quantity: String(detail.quantity || ''),
+        carton: String(detail.carton ?? ''),
+        pack: String(detail.pack ?? ''),
+        harga: String(detail.harga || ''),
+      })),
       noSuratJalan: order.noSuratJalan || '',
       isiSuratJalan: order.isiSuratJalan || '',
       status: order.status,
@@ -1362,11 +1388,58 @@ export default function PenjualanPage({
     }
   };
 
+  const findBarangForItem = (item) => (
+    item.backendBarangId
+      ? masterBarang.find((b) => String(b.id) === String(item.backendBarangId))
+      : masterBarang.find(
+          (b) =>
+            (item.itemNo && String(b.kode_barang).toLowerCase() === item.itemNo.trim().toLowerCase()) ||
+            (item.itemDesc && String(b.nama_barang).toLowerCase() === item.itemDesc.trim().toLowerCase())
+        )
+  );
+
+  const handleAddOrderItem = () => {
+    setNewOrderForm((prev) => ({
+      ...prev,
+      items: [...(prev.items || []), createOrderItemFromBarang(null, '1')],
+    }));
+  };
+
+  const handleRemoveOrderItem = (rowKey) => {
+    setNewOrderForm((prev) => {
+      const current = prev.items || [];
+      if (current.length <= 1) return prev;
+      return {
+        ...prev,
+        items: current.filter((item) => item.rowKey !== rowKey),
+      };
+    });
+  };
+
+  const handleUpdateOrderItem = (rowKey, updater) => {
+    setNewOrderForm((prev) => ({
+      ...prev,
+      items: (prev.items || []).map((item) => (item.rowKey === rowKey ? updater(item) : item)),
+    }));
+  };
+
   // Simpan Sales Order baru atau perubahan SO yang masih dapat diedit.
   const handleCreateOrder = async (e) => {
     e.preventDefault();
     if (!canEditSales || isSubmittingOrder) return;
     setCreateOrderError('');
+
+    const trimmedInvoice = String(newOrderForm.invoice || '').trim();
+    if (!trimmedInvoice) {
+      setCreateOrderError('No. Invoice / SO wajib diisi secara manual oleh bagian penjualan.');
+      return;
+    }
+
+    const orderItems = Array.isArray(newOrderForm.items) ? newOrderForm.items : [];
+    if (orderItems.length === 0) {
+      setCreateOrderError('Minimal harus ada 1 barang dalam Sales Order.');
+      return;
+    }
 
     const matchedCustomer = newOrderForm.backendCustomerId
       ? masterCustomers.find((c) => String(c.id) === String(newOrderForm.backendCustomerId))
@@ -1376,63 +1449,89 @@ export default function PenjualanPage({
             (newOrderForm.customer && String(c.nama_pelanggan).toLowerCase() === newOrderForm.customer.trim().toLowerCase())
         );
 
-    const matchedBarang = newOrderForm.backendBarangId
-      ? masterBarang.find((b) => String(b.id) === String(newOrderForm.backendBarangId))
-      : masterBarang.find(
-          (b) =>
-            (newOrderForm.itemNo && String(b.kode_barang).toLowerCase() === newOrderForm.itemNo.trim().toLowerCase()) ||
-            (newOrderForm.itemDesc && String(b.nama_barang).toLowerCase() === newOrderForm.itemDesc.trim().toLowerCase())
-        );
-
     const resolvedCustomerId = newOrderForm.backendCustomerId || (matchedCustomer ? String(matchedCustomer.id) : '');
-    const resolvedBarangId = newOrderForm.backendBarangId || (matchedBarang ? String(matchedBarang.id) : '');
-
-    if (authToken && (!resolvedCustomerId || !resolvedBarangId)) {
-      const detailMessage = masterDataLoading
-        ? 'Data pelanggan & barang masih dimuat dari server. Tunggu sebentar lalu coba simpan kembali.'
-        : masterCustomers.length === 0
-          ? 'Data master pelanggan di database masih kosong. Silakan klik "Tambah pelanggan" terlebih dahulu.'
-          : masterBarang.length === 0
-            ? 'Data master barang di database masih kosong atau gagal dimuat. Pastikan seeder/import barang sudah ada di server.'
-            : 'Pilih pelanggan dan barang dari daftar dropdown agar Sales Order tersimpan ke database.';
-      setCreateOrderError(detailMessage);
-      return;
-    }
 
     if (authToken) {
-      const selectedBrg = matchedBarang || masterBarang.find((b) => String(b.id) === String(resolvedBarangId));
-      const effectiveHarga = newOrderForm.harga !== '' ? Number(newOrderForm.harga) : Number(selectedBrg?.harga || 0);
-      if (!(effectiveHarga > 0)) {
-        setCreateOrderError('Harga barang di master belum tersedia. Isi kolom Item Price / PCS (> 0) agar Sales Order bisa disimpan.');
+      if (!resolvedCustomerId) {
+        const detailMessage = masterDataLoading
+          ? 'Data pelanggan & barang masih dimuat dari server. Tunggu sebentar lalu coba simpan kembali.'
+          : masterCustomers.length === 0
+            ? 'Data master pelanggan di database masih kosong. Silakan klik "Tambah pelanggan" terlebih dahulu.'
+            : 'Pilih pelanggan dari daftar dropdown agar Sales Order tersimpan ke database.';
+        setCreateOrderError(detailMessage);
         return;
+      }
+
+      if (masterBarang.length === 0) {
+        setCreateOrderError('Data master barang di database masih kosong atau gagal dimuat. Pastikan seeder/import barang sudah ada di server.');
+        return;
+      }
+
+      const resolvedDetails = [];
+      const seenBarangIds = new Set();
+
+      for (let idx = 0; idx < orderItems.length; idx += 1) {
+        const row = orderItems[idx];
+        const rowNum = idx + 1;
+        const selectedBrg = findBarangForItem(row);
+        const resolvedBarangId = row.backendBarangId || (selectedBrg ? String(selectedBrg.id) : '');
+
+        if (!resolvedBarangId) {
+          setCreateOrderError(`Barang #${rowNum}: Pilih barang dari daftar dropdown atau ketik kode barang yang valid.`);
+          return;
+        }
+
+        if (seenBarangIds.has(resolvedBarangId)) {
+          setCreateOrderError(`Barang #${rowNum} (${selectedBrg?.nama_barang || row.itemNo}) sudah dipilih di baris lain. Ubah jumlah di satu baris atau pilih barang yang berbeda.`);
+          return;
+        }
+        seenBarangIds.add(resolvedBarangId);
+
+        const qtyVal = roundMetric(row.quantity);
+        if (!(qtyVal > 0)) {
+          setCreateOrderError(`Barang #${rowNum}: Quantity (PCS) harus lebih dari 0.`);
+          return;
+        }
+
+        const effectiveHarga = row.harga !== '' ? Number(row.harga) : Number(selectedBrg?.harga || 0);
+        if (!(effectiveHarga > 0)) {
+          setCreateOrderError(`Barang #${rowNum}: Harga barang belum tersedia. Isi kolom Harga / PCS (> 0).`);
+          return;
+        }
+
+        const { packPerCarton, isiPerPack } = getBarangPackaging(selectedBrg);
+        const packVal = row.pack !== '' && Number(row.pack) >= 0
+          ? roundMetric(row.pack)
+          : roundMetric(qtyVal / isiPerPack);
+        const cartonVal = row.carton !== '' && Number(row.carton) >= 0
+          ? roundMetric(row.carton)
+          : roundMetric(packVal / packPerCarton);
+
+        resolvedDetails.push({
+          barang_id: Number(resolvedBarangId),
+          quantity: qtyVal,
+          satuan: 'pcs',
+          carton: cartonVal,
+          pack: packVal,
+          harga: effectiveHarga,
+        });
       }
 
       setIsSubmittingOrder(true);
       try {
         const requestedInitialStatus = newOrderForm.status || 'Pending';
-        const cartonVal = Math.max(1, Number(newOrderForm.carton) || 1);
-        const { packPerCarton } = getBarangPackaging(selectedBrg);
-        const packVal = cartonVal * packPerCarton;
-
         const keteranganValue = serializeSuratJalanNotes(
           newOrderForm.noSuratJalan,
           newOrderForm.isiSuratJalan
         );
 
         const bodyPayload = {
+          nomor_so: trimmedInvoice,
+          no_po: String(newOrderForm.noPo || '').trim() || null,
           tanggal_so: newOrderForm.rawDate,
           customer_id: Number(resolvedCustomerId),
           ...(keteranganValue ? { keterangan: keteranganValue } : {}),
-          details: [
-            {
-              barang_id: Number(resolvedBarangId),
-              carton: cartonVal,
-              pack: packVal,
-              ...(newOrderForm.harga !== '' && Number(newOrderForm.harga) > 0
-                ? { harga: Number(newOrderForm.harga) }
-                : {}),
-            },
-          ],
+          details: resolvedDetails,
         };
 
         const isEditing = Boolean(editingOrderId);
@@ -1554,33 +1653,56 @@ export default function PenjualanPage({
       return;
     }
 
-    const qtyVal =
-      newOrderForm.quantity !== '' && !isNaN(Number(newOrderForm.quantity))
-        ? Number(newOrderForm.quantity)
-        : '';
-    const cartonVal =
-      newOrderForm.carton !== '' && !isNaN(Number(newOrderForm.carton))
-        ? Number(newOrderForm.carton)
-        : qtyVal
-        ? Math.max(1, Math.round(qtyVal / 10))
-        : '';
+    const mappedLocalDetails = orderItems
+      .filter((row) => row.itemNo.trim() || row.itemDesc.trim() || Number(row.quantity) > 0)
+      .map((row) => {
+        const qtyVal = roundMetric(row.quantity);
+        const cartonVal = row.carton !== '' && !Number.isNaN(Number(row.carton)) ? roundMetric(row.carton) : 0;
+        const packVal = row.pack !== '' && !Number.isNaN(Number(row.pack)) ? roundMetric(row.pack) : 0;
+        const hargaVal = row.harga !== '' && !Number.isNaN(Number(row.harga)) ? Number(row.harga) : 0;
+        return {
+          itemNo: row.itemNo.trim() || '-',
+          itemDesc: row.itemDesc.trim() || '-',
+          quantity: qtyVal,
+          carton: cartonVal,
+          pack: packVal,
+          harga: hargaVal,
+          subtotal: roundMetric(qtyVal * hargaVal),
+        };
+      });
 
+    if (mappedLocalDetails.length === 0 || mappedLocalDetails.some((d) => !(d.quantity > 0))) {
+      setCreateOrderError('Setiap barang harus memiliki nama/kode dan Quantity lebih dari 0.');
+      return;
+    }
+
+    const totalQty = roundMetric(mappedLocalDetails.reduce((s, d) => s + d.quantity, 0));
+    const totalCarton = roundMetric(mappedLocalDetails.reduce((s, d) => s + d.carton, 0));
+    const totalPack = roundMetric(mappedLocalDetails.reduce((s, d) => s + d.pack, 0));
+    const totalAmount = roundMetric(mappedLocalDetails.reduce((s, d) => s + d.subtotal, 0));
+    const firstDetail = mappedLocalDetails[0];
     const todayInfo = getFormattedDateInfo(newOrderForm.rawDate || new Date());
 
     const createdOrder = {
-      id: newOrderForm.invoice.trim() || `SO-2026-${Date.now().toString().slice(-4)}`,
+      id: trimmedInvoice,
       customerId: newOrderForm.customerId.trim() || `CUST-${String(orders.length + 1).padStart(3, '0')}`,
       customer: newOrderForm.customer.trim(),
       city: newOrderForm.city.trim() || 'Bandung',
-      invoice: newOrderForm.invoice.trim() || `SO-2026-${Date.now().toString().slice(-4)}`,
+      invoice: trimmedInvoice,
+      noPo: String(newOrderForm.noPo || '').trim(),
       rawDate: todayInfo.isoDate,
       month: newOrderForm.month.trim() || todayInfo.month,
       detailDate: newOrderForm.detailDate.trim() || todayInfo.detailDate,
       salesman: newOrderForm.salesman.trim() || user?.name || 'Andi Wijaya',
-      itemNo: newOrderForm.itemNo.trim(),
-      itemDesc: newOrderForm.itemDesc.trim(),
-      quantity: qtyVal,
-      carton: cartonVal,
+      details: mappedLocalDetails,
+      itemNo: mappedLocalDetails.map((d) => d.itemNo).filter((v) => v && v !== '-').join(', ') || '-',
+      itemDesc: mappedLocalDetails.length > 1
+        ? `${firstDetail.itemDesc} (+${mappedLocalDetails.length - 1} item)`
+        : firstDetail.itemDesc,
+      quantity: totalQty,
+      carton: totalCarton,
+      pack: totalPack,
+      salesAmount: totalAmount,
       noSuratJalan: newOrderForm.noSuratJalan.trim(),
       isiSuratJalan: newOrderForm.isiSuratJalan.trim(),
       keterangan: serializeSuratJalanNotes(newOrderForm.noSuratJalan, newOrderForm.isiSuratJalan) || '',
@@ -1787,26 +1909,134 @@ export default function PenjualanPage({
         throw new Error(validationMsg || payload.message || 'Gagal memperbarui status pembayaran.');
       }
 
-      setOrders((previous) => previous.map((item) => {
-        if (item.invoice !== order.invoice) return item;
-        return {
-          ...item,
-          paymentStatus: nextStatus,
-          status: item.frontendStatusOnly
-            ? item.status
-            : item.backendStatus === 'Selesai' || item.backendShipmentStatus === 'Selesai'
-              ? 'Selesai'
-              : item.backendShipmentStatus === 'Diperjalanan'
-                ? `Terkirim (${nextStatus === 'Lunas' ? 'Lunas' : 'Belum Lunas'})`
-                : item.status,
-        };
-      }));
+      setOrders((previous) => {
+        const nextOrders = previous.map((item) => {
+          if (String(item.backendId) !== String(order.backendId) && item.invoice !== order.invoice) return item;
+          return {
+            ...item,
+            paymentStatus: nextStatus,
+            status: item.frontendStatusOnly
+              ? item.status
+              : item.backendStatus === 'Selesai' || item.backendShipmentStatus === 'Selesai'
+                ? 'Selesai'
+                : item.backendShipmentStatus === 'Diperjalanan'
+                  ? `Terkirim (${nextStatus === 'Lunas' ? 'Lunas' : 'Belum Lunas'})`
+                  : item.status,
+          };
+        });
+        const cacheData = { orders: nextOrders };
+        salesDataCache.set(cacheKey, cacheData);
+        try {
+          writePersistentCache(cacheStorageKey, cacheData);
+        } catch (cacheErr) {
+          console.error('Gagal memperbarui cache pembayaran Penjualan:', cacheErr);
+        }
+        return nextOrders;
+      });
+      setDetailOrder((prev) =>
+        prev && String(prev.backendId) === String(order.backendId)
+          ? { ...prev, paymentStatus: nextStatus }
+          : prev
+      );
       window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
       setImportNotification({ type: 'success', message: `Status pembayaran ${order.invoice} diperbarui.` });
       setTimeout(() => setImportNotification(null), 4000);
     } catch (error) {
       setImportNotification({ type: 'error', message: error.message || 'Status pembayaran gagal diperbarui.' });
       setTimeout(() => setImportNotification(null), 5000);
+    }
+  };
+
+  useEffect(() => {
+    if (!deleteTargetOrder) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !isDeletingOrder) {
+        setDeleteTargetOrder(null);
+        setDeleteOrderError('');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deleteTargetOrder, isDeletingOrder]);
+
+  const handleRequestDeleteOrder = (order) => {
+    if (!canEditSales || !order) return;
+    setDeleteOrderError('');
+    setDeleteTargetOrder(order);
+  };
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!canEditSales || !deleteTargetOrder || isDeletingOrder) return;
+    const target = deleteTargetOrder;
+
+    setIsDeletingOrder(true);
+    setDeleteOrderError('');
+
+    try {
+      if (authToken && target.backendId) {
+        const response = await fetch(`/api/sales-orders/${target.backendId}`, {
+          method: 'DELETE',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.status) {
+          throw new Error(payload.message || `Gagal menghapus Sales Order ${target.invoice}.`);
+        }
+        frontendStatusOverrides.delete(`${cacheKey}:${target.backendId}`);
+      }
+
+      setOrders((previous) => {
+        const nextOrders = previous.filter((item) => {
+          if (target.backendId && item.backendId) {
+            return String(item.backendId) !== String(target.backendId);
+          }
+          return item.invoice !== target.invoice;
+        });
+
+        if (authToken) {
+          const cacheData = { orders: nextOrders };
+          salesDataCache.set(cacheKey, cacheData);
+          try {
+            writePersistentCache(cacheStorageKey, cacheData);
+          } catch (cacheErr) {
+            console.error('Gagal memperbarui cache setelah hapus Sales Order:', cacheErr);
+          }
+        } else {
+          try {
+            localStorage.setItem('kiky_excel_penjualan', JSON.stringify(nextOrders));
+            window.dispatchEvent(new CustomEvent('kiky-excel-imported', { detail: nextOrders }));
+          } catch (storageErr) {
+            console.error('Gagal memperbarui localStorage setelah hapus Sales Order:', storageErr);
+          }
+        }
+
+        return nextOrders;
+      });
+
+      setDetailOrder((prev) => {
+        if (!prev) return prev;
+        if (target.backendId && prev.backendId) {
+          return String(prev.backendId) === String(target.backendId) ? null : prev;
+        }
+        return prev.invoice === target.invoice ? null : prev;
+      });
+
+      window.dispatchEvent(new CustomEvent('kiky-sales-orders-updated'));
+      setDeleteTargetOrder(null);
+      setImportNotification({
+        type: 'success',
+        message: authToken
+          ? `Sales Order ${target.invoice} berhasil dihapus dari database.`
+          : `Sales Order ${target.invoice} berhasil dihapus.`,
+      });
+      setTimeout(() => setImportNotification(null), 4000);
+    } catch (error) {
+      setDeleteOrderError(error.message || `Gagal menghapus Sales Order ${target.invoice}.`);
+    } finally {
+      setIsDeletingOrder(false);
     }
   };
 
@@ -1828,6 +2058,7 @@ export default function PenjualanPage({
       'Customer Name': o.customer || '-',
       'Kota': o.city || '-',
       'Invoice': o.invoice || '-',
+      'No. PO': o.noPo || '-',
       'Month': o.month || '-',
       'Detail Date': o.detailDate || '-',
       'Salesman': o.salesman || '-',
@@ -1928,6 +2159,7 @@ export default function PenjualanPage({
         order.customer.toLowerCase().includes(q) ||
         order.city.toLowerCase().includes(q) ||
         order.invoice.toLowerCase().includes(q) ||
+        (order.noPo || '').toLowerCase().includes(q) ||
         order.month.toLowerCase().includes(q) ||
         order.detailDate.toLowerCase().includes(q) ||
         order.salesman.toLowerCase().includes(q) ||
@@ -1957,10 +2189,11 @@ export default function PenjualanPage({
 
   // Paginasi
   const totalPages = Math.ceil(filteredOrders.length / pageSize) || 1;
+  const safeCurrentPage = Math.min(currentPage, totalPages);
   const paginatedOrders = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (safeCurrentPage - 1) * pageSize;
     return filteredOrders.slice(start, start + pageSize);
-  }, [filteredOrders, currentPage, pageSize]);
+  }, [filteredOrders, safeCurrentPage, pageSize]);
 
   const salesMetrics = useMemo(() => ({
     totalValue: orders.reduce((total, order) => total + (Number(order.salesAmount) || 0), 0),
@@ -2365,6 +2598,7 @@ export default function PenjualanPage({
                   <th className="py-3 px-3 whitespace-nowrap">Customer Name</th>
                   <th className="py-3 px-3 whitespace-nowrap">Kota</th>
                   <th className="py-3 px-3 whitespace-nowrap">Invoice</th>
+                  <th className="py-3 px-3 whitespace-nowrap">No. PO</th>
                   <th className="py-3 px-3 whitespace-nowrap">Month</th>
                   <th className="py-3 px-3 whitespace-nowrap">Detail Date</th>
                   <th className="py-3 px-3 whitespace-nowrap">Salesman</th>
@@ -2413,6 +2647,15 @@ export default function PenjualanPage({
                         </button>
                       </td>
 
+                      {/* No. PO */}
+                      <td className="py-3.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                        {order.noPo ? (
+                          order.noPo
+                        ) : (
+                          <span className="text-slate-300 text-xs font-sans">-</span>
+                        )}
+                      </td>
+
                       {/* Month */}
                       <td className="py-3.5 px-3 text-slate-600 whitespace-nowrap">
                         {order.month}
@@ -2455,7 +2698,7 @@ export default function PenjualanPage({
                           );
                         })()}
                       </td>
-                      {/* Item Desc. — ringkas item pertama + tautan detail jika > 1 barang */}
+                      {/* Item Desc. — ringkas item pertama */}
                       <td className="py-3.5 px-3 min-w-[160px] max-w-[240px]">
                         {order.details?.length ? (
                           <div>
@@ -2466,13 +2709,9 @@ export default function PenjualanPage({
                               {order.details[0].itemNo} · {Number(order.details[0].quantity).toLocaleString('id-ID')} pcs · {Number(order.details[0].carton).toLocaleString('id-ID')} carton · {Number(order.details[0].pack).toLocaleString('id-ID')} pack
                             </div>
                             {order.details.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDetailModal(order)}
-                                className="mt-1 text-[10px] font-semibold text-sky-700 hover:underline cursor-pointer"
-                              >
-                                +{order.details.length - 1} item lainnya (lihat detail)
-                              </button>
+                              <div className="mt-1 text-[10px] font-medium text-slate-500">
+                                +{order.details.length - 1} item lainnya
+                              </div>
                             )}
                           </div>
                         ) : order.itemDesc && order.itemDesc !== '-' ? (
@@ -2576,6 +2815,34 @@ export default function PenjualanPage({
                                   </select>
                                 </label>
                               )}
+                              <div className="inline-flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDetailModal(order)}
+                                  className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-[10px] font-semibold text-slate-700 cursor-pointer"
+                                >
+                                  Detail
+                                </button>
+                                {canOrderBeEdited(order) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditModal(order)}
+                                    className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[10px] font-semibold text-amber-800 cursor-pointer"
+                                  >
+                                    Edit SO
+                                  </button>
+                                )}
+                                {canEditSales && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRequestDeleteOrder(order)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-rose-50 hover:bg-rose-100 border border-rose-200 text-[10px] font-semibold text-rose-700 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    Hapus
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           );
                         })()}
@@ -2584,7 +2851,7 @@ export default function PenjualanPage({
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={16} className="py-12 text-center text-xs text-slate-400">
+                    <td colSpan={17} className="py-12 text-center text-xs text-slate-400">
                       {salesOrdersLoading
                         ? 'Sedang memuat Sales Order dari database...'
                         : searchQuery.trim()
@@ -2601,8 +2868,8 @@ export default function PenjualanPage({
           <div className="px-3.5 sm:px-5 py-3.5 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 text-slate-500">
               <span>
-                Menampilkan {(currentPage - 1) * pageSize + 1}–
-                {Math.min(currentPage * pageSize, filteredOrders.length)} dari{' '}
+                Menampilkan {filteredOrders.length === 0 ? 0 : (safeCurrentPage - 1) * pageSize + 1}–
+                {Math.min(safeCurrentPage * pageSize, filteredOrders.length)} dari{' '}
                 {filteredOrders.length} penjualan
               </span>
 
@@ -2627,21 +2894,21 @@ export default function PenjualanPage({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setCurrentPage((p) => Math.max(p - 1, 1))}
-                disabled={currentPage === 1}
+                onClick={() => setCurrentPage((p) => Math.max(Math.min(p, totalPages) - 1, 1))}
+                disabled={safeCurrentPage === 1}
                 className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
 
               <span className="px-2.5 py-1 font-semibold text-slate-800 text-xs">
-                {currentPage} / {totalPages}
+                {safeCurrentPage} / {totalPages}
               </span>
 
               <button
                 type="button"
-                onClick={() => setCurrentPage((p) => Math.min(p + 1, totalPages))}
-                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(Math.min(p, totalPages) + 1, totalPages))}
+                disabled={safeCurrentPage >= totalPages}
                 className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <ChevronRight className="w-4 h-4" />
@@ -2791,16 +3058,31 @@ export default function PenjualanPage({
                   />
                 </div>
 
-                {/* No. Invoice */}
+                {/* No. Invoice (diisi manual oleh user) */}
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    No. Invoice / SO
+                    No. Invoice / SO <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
+                    required
                     value={newOrderForm.invoice}
                     onChange={(e) => setNewOrderForm({ ...newOrderForm, invoice: e.target.value })}
-                    placeholder="Contoh: SO-2026-006"
+                    placeholder="Isi manual oleh user, contoh: 4040635/26"
+                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
+                  />
+                </div>
+
+                {/* No. PO (opsional, diisi manual) */}
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    No. PO
+                  </label>
+                  <input
+                    type="text"
+                    value={newOrderForm.noPo}
+                    onChange={(e) => setNewOrderForm({ ...newOrderForm, noPo: e.target.value })}
+                    placeholder="Isi manual (opsional), contoh: 4087670"
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
                   />
                 </div>
@@ -2890,153 +3172,338 @@ export default function PenjualanPage({
                   </div>
                 )}
 
-                {/* Item No. */}
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Item No. (Kode Barang)
-                  </label>
-                  <input
-                    type="text"
-                    value={newOrderForm.itemNo}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const matched = masterBarang.find(
-                        (b) => String(b.kode_barang).toLowerCase() === val.trim().toLowerCase()
+                {/* Daftar Barang yang Dipesan (Multi-Item) */}
+                <div className="sm:col-span-2 pt-3 border-t border-slate-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-bold text-slate-900">
+                        Daftar Barang Dipesan ({(newOrderForm.items || []).length} item)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        Isi Quantity (PCS) langsung (misal 1 atau 2 pcs) atau isi Carton (Box) per barang.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddOrderItem}
+                      className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#1b2b44] text-white text-xs font-semibold hover:bg-[#243856] transition cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      Tambah Barang
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    {(newOrderForm.items || []).map((item, idx) => {
+                      const selectedBrg = findBarangForItem(item);
+                      const rowSubtotal = (Number(item.quantity) > 0 && Number(item.harga) > 0)
+                        ? Number(item.quantity) * Number(item.harga)
+                        : 0;
+
+                      return (
+                        <div
+                          key={item.rowKey}
+                          className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-slate-900 text-white text-[10px]">
+                                {idx + 1}
+                              </span>
+                              Barang #{idx + 1}
+                            </span>
+                            {(newOrderForm.items || []).length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveOrderItem(item.rowKey)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                Hapus
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            {/* Item No. */}
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">
+                                Item No. (Kode Barang)
+                              </label>
+                              <input
+                                type="text"
+                                value={item.itemNo}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  const matched = masterBarang.find(
+                                    (b) => String(b.kode_barang).toLowerCase() === val.trim().toLowerCase()
+                                  );
+                                  handleUpdateOrderItem(item.rowKey, (prev) => {
+                                    if (!matched) {
+                                      return { ...prev, itemNo: val, backendBarangId: '' };
+                                    }
+                                    const { packPerCarton, isiPerPack } = getBarangPackaging(matched);
+                                    const qtyNum = Number(prev.quantity) > 0 ? Number(prev.quantity) : 1;
+                                    const nextPack = roundMetric(qtyNum / isiPerPack);
+                                    const nextCarton = roundMetric(nextPack / packPerCarton);
+                                    return {
+                                      ...prev,
+                                      backendBarangId: String(matched.id),
+                                      itemNo: val,
+                                      itemDesc: matched.nama_barang || '',
+                                      harga: matched.harga ? String(matched.harga) : prev.harga,
+                                      quantity: String(qtyNum),
+                                      pack: String(nextPack),
+                                      carton: String(nextCarton),
+                                    };
+                                  });
+                                }}
+                                placeholder="Contoh: AA627222B"
+                                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
+                              />
+                            </div>
+
+                            {/* Item Desc. */}
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">
+                                Item Desc. (Nama Barang) <span className="text-rose-500">*</span>
+                              </label>
+                              {masterBarang.length > 0 ? (
+                                <SearchableSelect
+                                  options={barangSelectOptions}
+                                  value={item.backendBarangId}
+                                  ariaLabel={`Pilih Barang ${idx + 1}`}
+                                  placeholder="-- Pilih Barang --"
+                                  searchPlaceholder="Cari kode atau nama barang..."
+                                  emptyText="Barang tidak ditemukan."
+                                  onChange={(selectedId) => {
+                                    const brg = masterBarang.find((b) => String(b.id) === String(selectedId));
+                                    handleUpdateOrderItem(item.rowKey, (prev) => {
+                                      if (!brg) {
+                                        return { ...prev, backendBarangId: '' };
+                                      }
+                                      const { packPerCarton, isiPerPack } = getBarangPackaging(brg);
+                                      const qtyNum = Number(prev.quantity) > 0 ? Number(prev.quantity) : 1;
+                                      const nextPack = roundMetric(qtyNum / isiPerPack);
+                                      const nextCarton = roundMetric(nextPack / packPerCarton);
+                                      return {
+                                        ...prev,
+                                        backendBarangId: selectedId,
+                                        itemNo: brg.kode_barang || '',
+                                        itemDesc: brg.nama_barang || '',
+                                        harga: brg.harga ? String(brg.harga) : '',
+                                        quantity: String(qtyNum),
+                                        pack: String(nextPack),
+                                        carton: String(nextCarton),
+                                      };
+                                    });
+                                  }}
+                                />
+                              ) : (
+                                <input
+                                  type="text"
+                                  value={item.itemDesc}
+                                  onChange={(e) =>
+                                    handleUpdateOrderItem(item.rowKey, (prev) => ({ ...prev, itemDesc: e.target.value }))
+                                  }
+                                  placeholder="Contoh: KIKY MAJESTY BIRU@12"
+                                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
+                                />
+                              )}
+                            </div>
+
+                            {/* Quantity (PCS) + Carton + Pack + Harga + Subtotal */}
+                            <div className="sm:col-span-2 grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-1">
+                                  Quantity (PCS) <span className="text-rose-500">*</span>
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0.01"
+                                  step="any"
+                                  required
+                                  value={item.quantity}
+                                  onChange={(e) => {
+                                    const nextQtyStr = e.target.value;
+                                    handleUpdateOrderItem(item.rowKey, (prev) => {
+                                      const brg = findBarangForItem(prev);
+                                      const qtyNum = Number(nextQtyStr);
+                                      if (brg && nextQtyStr !== '' && qtyNum > 0) {
+                                        const { packPerCarton, isiPerPack } = getBarangPackaging(brg);
+                                        const nextPack = roundMetric(qtyNum / isiPerPack);
+                                        const nextCarton = roundMetric(nextPack / packPerCarton);
+                                        return {
+                                          ...prev,
+                                          quantity: nextQtyStr,
+                                          pack: String(nextPack),
+                                          carton: String(nextCarton),
+                                        };
+                                      }
+                                      return { ...prev, quantity: nextQtyStr };
+                                    });
+                                  }}
+                                  placeholder="Contoh: 1"
+                                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 font-semibold text-slate-900"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-1">
+                                  Carton (Box)
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  value={item.carton}
+                                  onChange={(e) => {
+                                    const nextCartonStr = e.target.value;
+                                    handleUpdateOrderItem(item.rowKey, (prev) => {
+                                      const brg = findBarangForItem(prev);
+                                      const c = Number(nextCartonStr);
+                                      if (brg && nextCartonStr !== '' && c > 0) {
+                                        const { packPerCarton, isiPerPack } = getBarangPackaging(brg);
+                                        const p = roundMetric(c * packPerCarton);
+                                        const q = roundMetric(p * isiPerPack);
+                                        return {
+                                          ...prev,
+                                          carton: nextCartonStr,
+                                          pack: String(p),
+                                          quantity: String(q),
+                                        };
+                                      }
+                                      return { ...prev, carton: nextCartonStr };
+                                    });
+                                  }}
+                                  placeholder="Opsional"
+                                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 font-semibold text-indigo-700"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-1">Pack</label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  value={item.pack}
+                                  onChange={(e) => {
+                                    const nextPackStr = e.target.value;
+                                    handleUpdateOrderItem(item.rowKey, (prev) => {
+                                      const brg = findBarangForItem(prev);
+                                      const p = Number(nextPackStr);
+                                      if (brg && nextPackStr !== '' && p > 0) {
+                                        const { packPerCarton, isiPerPack } = getBarangPackaging(brg);
+                                        const c = roundMetric(p / packPerCarton);
+                                        const q = roundMetric(p * isiPerPack);
+                                        return {
+                                          ...prev,
+                                          pack: nextPackStr,
+                                          carton: String(c),
+                                          quantity: String(q),
+                                        };
+                                      }
+                                      return { ...prev, pack: nextPackStr };
+                                    });
+                                  }}
+                                  placeholder="Pack"
+                                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-1">Harga / PCS</label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  value={item.harga}
+                                  onChange={(e) =>
+                                    handleUpdateOrderItem(item.rowKey, (prev) => ({ ...prev, harga: e.target.value }))
+                                  }
+                                  placeholder="Harga PCS"
+                                  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
+                                />
+                              </div>
+
+                              <div className="col-span-2 sm:col-span-1">
+                                <label className="block font-semibold text-slate-700 mb-1">Subtotal</label>
+                                <input
+                                  type="text"
+                                  readOnly
+                                  value={
+                                    rowSubtotal > 0
+                                      ? new Intl.NumberFormat('id-ID', {
+                                          style: 'currency',
+                                          currency: 'IDR',
+                                          maximumFractionDigits: 0,
+                                        }).format(rowSubtotal)
+                                      : '-'
+                                  }
+                                  className="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {selectedBrg && (
+                            <p className="text-[11px] text-slate-500">
+                              Stok: <span className="font-semibold text-slate-700">{Number(selectedBrg.quantity || 0).toLocaleString('id-ID')} pcs</span>
+                              {' · '}Isi/Box: <span className="font-semibold text-slate-700">{selectedBrg.isi_per_box || 1} pcs</span>
+                            </p>
+                          )}
+                        </div>
                       );
-                      if (matched) {
-                        const cartonVal = Math.max(1, Number(newOrderForm.carton) || 1);
-                        const { packPerCarton, isiPerPack } = getBarangPackaging(matched);
-                        const nextPack = cartonVal * packPerCarton;
-                        setNewOrderForm({
-                          ...newOrderForm,
-                          backendBarangId: String(matched.id),
-                          itemNo: val,
-                          itemDesc: matched.nama_barang || '',
-                          harga: matched.harga ? String(matched.harga) : '',
-                          carton: String(cartonVal),
-                          pack: String(nextPack),
-                          quantity: String(nextPack * isiPerPack),
-                        });
-                      } else {
-                        setNewOrderForm({ ...newOrderForm, itemNo: val, backendBarangId: '' });
-                      }
-                    }}
-                    placeholder="Contoh: AA627222B"
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
-                  />
+                    })}
+                  </div>
+
+                  {/* Ringkasan Total Pesanan Multi-Item */}
+                  {(() => {
+                    const summary = (newOrderForm.items || []).reduce(
+                      (acc, it) => {
+                        const q = Number(it.quantity) || 0;
+                        const c = Number(it.carton) || 0;
+                        const h = Number(it.harga) || 0;
+                        return {
+                          qty: acc.qty + q,
+                          carton: acc.carton + c,
+                          amount: acc.amount + q * h,
+                        };
+                      },
+                      { qty: 0, carton: 0, amount: 0 }
+                    );
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-4 text-slate-600">
+                          <span>
+                            Total Item: <strong className="text-slate-900">{(newOrderForm.items || []).length}</strong>
+                          </span>
+                          <span>
+                            Total Qty: <strong className="text-slate-900">{roundMetric(summary.qty).toLocaleString('id-ID')} pcs</strong>
+                          </span>
+                          <span>
+                            Total Box: <strong className="text-indigo-700">{roundMetric(summary.carton).toLocaleString('id-ID')}</strong>
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-slate-500 mr-1.5">Total Sales Amount:</span>
+                          <strong className="text-sm text-slate-900">
+                            {summary.amount > 0
+                              ? new Intl.NumberFormat('id-ID', {
+                                  style: 'currency',
+                                  currency: 'IDR',
+                                  maximumFractionDigits: 0,
+                                }).format(summary.amount)
+                              : '-'}
+                          </strong>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
-                {/* Item Desc. */}
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Item Desc. (Nama Barang)
-                  </label>
-                  {masterBarang.length > 0 ? (
-                    <SearchableSelect
-                      options={barangSelectOptions}
-                      value={newOrderForm.backendBarangId}
-                      ariaLabel="Pilih Barang"
-                      placeholder="-- Pilih Barang --"
-                      searchPlaceholder="Cari kode atau nama barang..."
-                      emptyText="Barang tidak ditemukan."
-                      onChange={(selectedId) => {
-                        const brg = masterBarang.find((b) => String(b.id) === String(selectedId));
-                        const cartonVal = Math.max(1, Number(newOrderForm.carton) || 1);
-                        const { packPerCarton, isiPerPack } = getBarangPackaging(brg);
-                        const nextPack = cartonVal * packPerCarton;
-                        const nextQty = nextPack * isiPerPack;
-                        setNewOrderForm({
-                          ...newOrderForm,
-                          backendBarangId: selectedId,
-                          itemNo: brg?.kode_barang || '',
-                          itemDesc: brg?.nama_barang || '',
-                          harga: brg?.harga ? String(brg.harga) : '',
-                          carton: String(cartonVal),
-                          pack: String(nextPack),
-                          quantity: String(nextQty),
-                        });
-                      }}
-                    />
-                  ) : (
-                    <input
-                      type="text"
-                      value={newOrderForm.itemDesc}
-                      onChange={(e) => setNewOrderForm({ ...newOrderForm, itemDesc: e.target.value })}
-                      placeholder="Contoh: KIKY MAJESTY BIRU@12"
-                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
-                    />
-                  )}
-                </div>
-
-                {/* Quantity */}
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Quantity
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={newOrderForm.quantity}
-                    readOnly={Boolean(authToken && newOrderForm.backendBarangId)}
-                    onChange={(e) => {
-                      const qty = e.target.value;
-                      const autoCarton = qty ? Math.max(1, Math.round(Number(qty) / 10)) : '';
-                      setNewOrderForm({
-                        ...newOrderForm,
-                        quantity: qty,
-                        carton: newOrderForm.carton || autoCarton,
-                      });
-                    }}
-                    placeholder="Contoh: 100"
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 font-semibold read-only:bg-slate-50"
-                  />
-                </div>
-
-                {/* Carton */}
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Carton (Box)
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    value={newOrderForm.carton}
-                    onChange={(e) => {
-                      const nextCartonStr = e.target.value;
-                      const selectedBrg = masterBarang.find((b) => String(b.id) === String(newOrderForm.backendBarangId));
-                      if (selectedBrg && nextCartonStr !== '') {
-                        const c = Math.max(1, Number(nextCartonStr) || 1);
-                        const { packPerCarton, isiPerPack } = getBarangPackaging(selectedBrg);
-                        const p = c * packPerCarton;
-                        const q = p * isiPerPack;
-                        setNewOrderForm({
-                          ...newOrderForm,
-                          carton: nextCartonStr,
-                          pack: String(p),
-                          quantity: String(q),
-                        });
-                      } else {
-                        setNewOrderForm({ ...newOrderForm, carton: nextCartonStr });
-                      }
-                    }}
-                    placeholder="Contoh: 10"
-                    className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400 font-semibold text-indigo-700"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Pack</label>
-                  <input type="number" value={newOrderForm.pack} readOnly className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs" />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Item Price / PCS</label>
-                  <input type="number" min="0" value={newOrderForm.harga} onChange={(e) => setNewOrderForm({ ...newOrderForm, harga: e.target.value })} placeholder="Harga per PCS" className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs" />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Sales Amount</label>
-                  <input type="text" readOnly value={newOrderForm.quantity && newOrderForm.harga ? new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(Number(newOrderForm.quantity) * Number(newOrderForm.harga)) : '-'} className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold" />
-                </div>
-
-                {/* No. Surat Jalan */}
+                {/* No. Surat Jalan (diisi manual oleh user) */}
                 <div className="sm:col-span-2 pt-2 border-t border-slate-100">
                   <label className="block font-semibold text-slate-700 mb-1">
                     No. Surat Jalan
@@ -3045,7 +3512,7 @@ export default function PenjualanPage({
                     type="text"
                     value={newOrderForm.noSuratJalan}
                     onChange={(e) => setNewOrderForm({ ...newOrderForm, noSuratJalan: e.target.value })}
-                    placeholder="Contoh: SJ-2026-001 (opsional)"
+                    placeholder="Isi manual oleh user, contoh: 4604417 atau SJ-2026-001"
                     className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-xs focus:outline-none focus:ring-2 focus:ring-slate-900/10 focus:border-slate-400"
                   />
                 </div>
@@ -3259,6 +3726,10 @@ export default function PenjualanPage({
                   </div>
                 </div>
                 <div>
+                  <p className="text-slate-400">No. PO</p>
+                  <p className="font-mono font-semibold text-slate-800 mt-0.5">{detailOrder.noPo || '-'}</p>
+                </div>
+                <div>
                   <p className="text-slate-400">No. Surat Jalan</p>
                   <p className="font-mono font-semibold text-slate-800 mt-0.5">{detailOrder.noSuratJalan || '-'}</p>
                 </div>
@@ -3287,6 +3758,8 @@ export default function PenjualanPage({
                         <th className="py-2 px-3 text-right">Qty</th>
                         <th className="py-2 px-3 text-right">Box</th>
                         <th className="py-2 px-3 text-right">Pack</th>
+                        <th className="py-2 px-3 text-right">Harga</th>
+                        <th className="py-2 px-3 text-right">Subtotal</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -3297,6 +3770,14 @@ export default function PenjualanPage({
                           <td className="py-2 px-3 text-right">{Number(d.quantity || 0).toLocaleString('id-ID')}</td>
                           <td className="py-2 px-3 text-right">{Number(d.carton || 0).toLocaleString('id-ID')}</td>
                           <td className="py-2 px-3 text-right">{Number(d.pack || 0).toLocaleString('id-ID')}</td>
+                          <td className="py-2 px-3 text-right">
+                            {Number(d.harga || 0) > 0 ? `Rp ${Number(d.harga).toLocaleString('id-ID')}` : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-semibold">
+                            {Number(d.subtotal ?? (Number(d.quantity || 0) * Number(d.harga || 0))) > 0
+                              ? `Rp ${Number(d.subtotal ?? (Number(d.quantity || 0) * Number(d.harga || 0))).toLocaleString('id-ID')}`
+                              : '-'}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -3304,40 +3785,63 @@ export default function PenjualanPage({
                 </div>
               )}
             </div>
-            <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-2">
-              {canEditSales && detailOrder.status !== 'Batal' && detailOrder.backendStatus !== 'Cancelled' && (
+            <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              {canEditSales && detailOrder.backendId && !canOrderBeEdited(detailOrder) ? (
+                <p className="text-[11px] text-slate-500">
+                  Tidak dapat diedit karena {detailOrder.backendStatus === 'Cancelled' ? 'order dibatalkan' : 'sudah diproses petugas Gudang'}.
+                </p>
+              ) : (
+                <span />
+              )}
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {canEditSales && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailOrder;
+                      setDetailOrder(null);
+                      handleRequestDeleteOrder(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold hover:bg-rose-100 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus Sales Order
+                  </button>
+                )}
+                {canEditSales && detailOrder.status !== 'Batal' && detailOrder.backendStatus !== 'Cancelled' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailOrder;
+                      setDetailOrder(null);
+                      setReturnTargetOrder(target);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 cursor-pointer"
+                  >
+                    Catat Retur
+                  </button>
+                )}
+                {canOrderBeEdited(detailOrder) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = detailOrder;
+                      setDetailOrder(null);
+                      handleOpenEditModal(target);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 cursor-pointer"
+                  >
+                    Edit Sales Order
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    const target = detailOrder;
-                    setDetailOrder(null);
-                    setReturnTargetOrder(target);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 cursor-pointer"
+                  onClick={() => setDetailOrder(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
-                  Catat Retur
+                  Tutup
                 </button>
-              )}
-              {canEditSales && detailOrder.backendStatus === 'Submitted' && detailOrder.details?.length === 1 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = detailOrder;
-                    setDetailOrder(null);
-                    handleOpenEditModal(target);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 cursor-pointer"
-                >
-                  Edit Sales Order
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setDetailOrder(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Tutup
-              </button>
+              </div>
             </div>
           </div>
         </div>
@@ -3370,6 +3874,115 @@ export default function PenjualanPage({
           }}
           onLocalFallbackSave={(summary) => applyLocalReturnStatus(returnTargetOrder, summary)}
         />
+      )}
+
+      {canEditSales && deleteTargetOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!isDeletingOrder) {
+              setDeleteTargetOrder(null);
+              setDeleteOrderError('');
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-slate-100 flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">Hapus Sales Order?</h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Tindakan ini bersifat permanen dan tidak dapat dibatalkan.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDeletingOrder}
+                onClick={() => {
+                  setDeleteTargetOrder(null);
+                  setDeleteOrderError('');
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-1.5">
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">No. Invoice / SO</span>
+                  <span className="font-semibold text-slate-900">{deleteTargetOrder.invoice}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Customer</span>
+                  <span className="font-semibold text-slate-900 text-right">{deleteTargetOrder.customer}</span>
+                </div>
+                {deleteTargetOrder.noPo && (
+                  <div className="flex justify-between gap-3">
+                    <span className="text-slate-500">No. PO</span>
+                    <span className="font-medium text-slate-700">{deleteTargetOrder.noPo}</span>
+                  </div>
+                )}
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Total Nilai</span>
+                  <span className="font-semibold text-slate-900">
+                    Rp {(Number(deleteTargetOrder.salesAmount) || 0).toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Status</span>
+                  <span className="font-medium text-slate-700">{deleteTargetOrder.status}</span>
+                </div>
+              </div>
+
+              {(deleteTargetOrder.hasWarehouseAction ||
+                deleteTargetOrder.status === 'Selesai' ||
+                deleteTargetOrder.status === 'Retur') && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-800">
+                  Perhatian: Sales Order ini sudah memiliki aktivitas gudang / status{' '}
+                  <span className="font-semibold">{deleteTargetOrder.status}</span>. Data pengiriman gudang terkait juga akan ikut terhapus.
+                </div>
+              )}
+
+              {deleteOrderError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[11px] font-medium text-rose-700">
+                  {deleteOrderError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-100 bg-slate-50/70 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingOrder}
+                onClick={() => {
+                  setDeleteTargetOrder(null);
+                  setDeleteOrderError('');
+                }}
+                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingOrder}
+                onClick={handleConfirmDeleteOrder}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700 cursor-pointer disabled:opacity-60"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {isDeletingOrder ? 'Menghapus...' : 'Ya, Hapus Sales Order'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
