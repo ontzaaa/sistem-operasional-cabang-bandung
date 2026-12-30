@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Calendar, ChevronLeft, ChevronRight, Download, RotateCcw, Search, X } from 'lucide-react';
-import { exportToExcel } from '../../utils/excelHelper';
+import { Calendar, ChevronLeft, ChevronRight, Download, FileSpreadsheet, RotateCcw, Search, X } from 'lucide-react';
+import { exportMultiSheetExcel, exportToExcel } from '../../utils/excelHelper';
 
 const ID_MONTHS = {
   jan: 0,
@@ -222,6 +222,18 @@ const getCustomerKey = (order) => {
   return name && name !== '-' ? name : '';
 };
 
+const getCityInfo = (order) => {
+  const raw = String(order?.city ?? order?.customer?.kota ?? '').trim();
+  if (!raw || raw === '-') return null;
+  const formatted = raw
+    .toLowerCase()
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+  return {
+    key: raw.toLowerCase(),
+    label: formatted,
+  };
+};
+
 const getSalespersonName = (order) => String(order?.salesperson || '').trim() || 'Tim Sales';
 
 const calculateIncentive = (method, rateValue, totalBox, totalRevenue) => (
@@ -278,6 +290,149 @@ const buildPeriodRecaps = (orders, getBucketInfo, method, rateValue) => {
     });
 };
 
+const getDailyBucket = (order) => {
+  const iso = parseOrderIsoDate(order?.rawDate, order?.detailDate || order?.date) || 'unknown';
+  return {
+    key: iso,
+    yearKey: iso === 'unknown' ? 'unknown' : iso.slice(0, 4),
+    monthKey: iso === 'unknown' ? 'unknown' : iso.slice(0, 7),
+    isoDate: iso === 'unknown' ? '' : iso,
+    label: formatDailyLabel(iso),
+  };
+};
+
+const getWeeklyBucket = (order) => {
+  const iso = parseOrderIsoDate(order?.rawDate, order?.detailDate || order?.date);
+  const info = getWeekInfoFromIso(iso);
+  return {
+    key: info.weekKey,
+    yearKey: info.yearKey,
+    monthKey: info.monthKey,
+    weekNumber: info.weekNumber,
+    label: info.label,
+    rangeLabel: info.rangeLabel,
+  };
+};
+
+const getMonthlyBucket = (order) => {
+  const monthKey = parseOrderMonthKey(order?.rawDate, order?.detailDate || order?.date) || 'unknown';
+  return {
+    key: monthKey,
+    yearKey: monthKey === 'unknown' ? 'unknown' : monthKey.slice(0, 4),
+    monthKey,
+    label: formatMonthLabel(monthKey),
+  };
+};
+
+const getYearlyBucket = (order) => {
+  const yearKey = parseOrderYearKey(order?.rawDate, order?.detailDate || order?.date) || 'unknown';
+  return {
+    key: yearKey,
+    yearKey,
+    label: formatYearLabel(yearKey),
+  };
+};
+
+const buildSalespersonRecaps = (orders, method, rateValue, targetValue, searchQuery = '') => {
+  const totalPeriodRevenueAll = orders.reduce((sum, order) => sum + (Number(order?.totalValue) || 0), 0);
+  const grouped = new Map();
+
+  orders.forEach((order) => {
+    const name = getSalespersonName(order);
+    if (!grouped.has(name)) {
+      grouped.set(name, {
+        name,
+        orderCount: 0,
+        deliveredCount: 0,
+        customerSet: new Set(),
+        totalBox: 0,
+        totalRevenue: 0,
+        orders: [],
+      });
+    }
+
+    const entry = grouped.get(name);
+    const box = Number(order?.box) || 0;
+    const revenue = Number(order?.totalValue) || 0;
+    const delivered = isOrderDelivered(order);
+    const orderIncentive = calculateIncentive(method, rateValue, box, revenue);
+
+    entry.orderCount += 1;
+    if (delivered) entry.deliveredCount += 1;
+    const customerKey = getCustomerKey(order);
+    if (customerKey) entry.customerSet.add(customerKey);
+    entry.totalBox += box;
+    entry.totalRevenue += revenue;
+    entry.orders.push({
+      ...order,
+      box,
+      revenue,
+      delivered,
+      orderIncentive,
+    });
+  });
+
+  const query = searchQuery.trim().toLowerCase();
+
+  return Array.from(grouped.values())
+    .map((entry) => {
+      const incentive = calculateIncentive(method, rateValue, entry.totalBox, entry.totalRevenue);
+      const targetRatio = targetValue > 0 ? Math.round((entry.totalRevenue / targetValue) * 100) : null;
+      const targetReached = targetValue > 0 && entry.totalRevenue >= targetValue;
+      const avgOrderValue = entry.orderCount > 0 ? entry.totalRevenue / entry.orderCount : 0;
+      const contributionPercent = totalPeriodRevenueAll > 0
+        ? Math.round((entry.totalRevenue / totalPeriodRevenueAll) * 1000) / 10
+        : 0;
+
+      return {
+        name: entry.name,
+        orderCount: entry.orderCount,
+        deliveredCount: entry.deliveredCount,
+        uniqueCustomers: entry.customerSet.size,
+        totalBox: entry.totalBox,
+        totalRevenue: entry.totalRevenue,
+        avgOrderValue,
+        contributionPercent,
+        incentive,
+        targetRatio,
+        targetReached,
+        orders: entry.orders,
+      };
+    })
+    .filter((entry) => !query || entry.name.toLowerCase().includes(query))
+    .sort((a, b) => b.totalRevenue - a.totalRevenue || b.totalBox - a.totalBox);
+};
+
+const buildPeriodExportRows = (rows, mode) => rows.map((item, index) => ({
+  No: index + 1,
+  Periode: item.label,
+  ...(mode === 'weekly' ? { 'Rentang Tanggal': item.rangeLabel } : {}),
+  'Sales Aktif': item.salesCount,
+  'Pelanggan Unik': item.uniqueCustomers,
+  'SO Valid': item.orderCount,
+  'SO Terkirim': item.deliveredCount,
+  'Total Box': item.totalBox,
+  'Omzet (Rp)': Math.round(item.totalRevenue),
+  'Rata-rata / SO (Rp)': Math.round(item.avgOrderValue),
+  'Estimasi Insentif (Rp)': Math.round(item.incentive),
+}));
+
+const buildSalesExportRows = (salesRecaps, periodLabel, targetValue) => salesRecaps.map((item, index) => ({
+  No: index + 1,
+  Salesperson: item.name,
+  Periode: periodLabel,
+  'SO Valid': item.orderCount,
+  'SO Terkirim': item.deliveredCount,
+  'Pelanggan Unik': item.uniqueCustomers,
+  'Total Box': item.totalBox,
+  'Omzet (Rp)': Math.round(item.totalRevenue),
+  'Rata-rata / SO (Rp)': Math.round(item.avgOrderValue),
+  'Kontribusi Omzet (%)': `${item.contributionPercent}%`,
+  'Target Bulanan (Rp)': targetValue > 0 ? Math.round(targetValue) : 0,
+  'Capaian (%)': item.targetRatio !== null ? `${item.targetRatio}%` : 'Belum diatur',
+  'Estimasi Insentif (Rp)': Math.round(item.incentive),
+}));
+
 const readStoredConfig = (storageKey) => {
   try {
     const raw = window.localStorage.getItem(storageKey);
@@ -325,6 +480,12 @@ export default function Insentif({
   const [searchSales, setSearchSales] = useState('');
   const [detailSalesperson, setDetailSalesperson] = useState(null);
   const [exportFeedback, setExportFeedback] = useState('');
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportScope, setExportScope] = useState('all_periods');
+  const [includeSalesSheet, setIncludeSalesSheet] = useState(true);
+  const [exportYear, setExportYear] = useState('all');
+  const [exportMonth, setExportMonth] = useState('all');
+  const [exportDate, setExportDate] = useState('');
 
   const updateConfig = (patch) => {
     setConfigByKey((previous) => {
@@ -462,68 +623,25 @@ export default function Insentif({
     );
   }, [selectedDate, statusEligibleOrders, weekFilteredOrders]);
 
-  const dailyRecaps = useMemo(() => buildPeriodRecaps(
-    monthFilteredOrders,
-    (order) => {
-      const iso = parseOrderIsoDate(order?.rawDate, order?.detailDate || order?.date) || 'unknown';
-      return {
-        key: iso,
-        yearKey: iso === 'unknown' ? 'unknown' : iso.slice(0, 4),
-        monthKey: iso === 'unknown' ? 'unknown' : iso.slice(0, 7),
-        isoDate: iso === 'unknown' ? '' : iso,
-        label: formatDailyLabel(iso),
-      };
-    },
-    config.method,
-    rateValue
-  ), [monthFilteredOrders, config.method, rateValue]);
+  const dailyRecaps = useMemo(
+    () => buildPeriodRecaps(monthFilteredOrders, getDailyBucket, config.method, rateValue),
+    [monthFilteredOrders, config.method, rateValue]
+  );
 
-  const weeklyRecaps = useMemo(() => buildPeriodRecaps(
-    monthFilteredOrders,
-    (order) => {
-      const iso = parseOrderIsoDate(order?.rawDate, order?.detailDate || order?.date);
-      const info = getWeekInfoFromIso(iso);
-      return {
-        key: info.weekKey,
-        yearKey: info.yearKey,
-        monthKey: info.monthKey,
-        weekNumber: info.weekNumber,
-        label: info.label,
-        rangeLabel: info.rangeLabel,
-      };
-    },
-    config.method,
-    rateValue
-  ), [monthFilteredOrders, config.method, rateValue]);
+  const weeklyRecaps = useMemo(
+    () => buildPeriodRecaps(monthFilteredOrders, getWeeklyBucket, config.method, rateValue),
+    [monthFilteredOrders, config.method, rateValue]
+  );
 
-  const monthlyRecaps = useMemo(() => buildPeriodRecaps(
-    yearFilteredOrders,
-    (order) => {
-      const monthKey = parseOrderMonthKey(order?.rawDate, order?.detailDate || order?.date) || 'unknown';
-      return {
-        key: monthKey,
-        yearKey: monthKey === 'unknown' ? 'unknown' : monthKey.slice(0, 4),
-        monthKey,
-        label: formatMonthLabel(monthKey),
-      };
-    },
-    config.method,
-    rateValue
-  ), [yearFilteredOrders, config.method, rateValue]);
+  const monthlyRecaps = useMemo(
+    () => buildPeriodRecaps(yearFilteredOrders, getMonthlyBucket, config.method, rateValue),
+    [yearFilteredOrders, config.method, rateValue]
+  );
 
-  const yearlyRecaps = useMemo(() => buildPeriodRecaps(
-    statusEligibleOrders,
-    (order) => {
-      const yearKey = parseOrderYearKey(order?.rawDate, order?.detailDate || order?.date) || 'unknown';
-      return {
-        key: yearKey,
-        yearKey,
-        label: formatYearLabel(yearKey),
-      };
-    },
-    config.method,
-    rateValue
-  ), [statusEligibleOrders, config.method, rateValue]);
+  const yearlyRecaps = useMemo(
+    () => buildPeriodRecaps(statusEligibleOrders, getYearlyBucket, config.method, rateValue),
+    [statusEligibleOrders, config.method, rateValue]
+  );
 
   const periodRecapsByMode = {
     daily: dailyRecaps,
@@ -566,86 +684,109 @@ export default function Insentif({
     return 'Semua Periode';
   }, [selectedDate, selectedMonth, selectedWeek, selectedYear]);
 
-  const totalPeriodRevenueAll = useMemo(
-    () => filteredOrders.reduce((sum, order) => sum + (Number(order?.totalValue) || 0), 0),
-    [filteredOrders]
+  const salespersonRecaps = useMemo(
+    () => buildSalespersonRecaps(filteredOrders, config.method, rateValue, targetValue, searchSales),
+    [filteredOrders, config.method, rateValue, targetValue, searchSales]
   );
 
-  const salespersonRecaps = useMemo(() => {
-    const grouped = new Map();
-
-    filteredOrders.forEach((order) => {
-      const name = getSalespersonName(order);
-      if (!grouped.has(name)) {
-        grouped.set(name, {
-          name,
-          orderCount: 0,
-          deliveredCount: 0,
-          customerSet: new Set(),
-          totalBox: 0,
-          totalRevenue: 0,
-          orders: [],
-        });
+  const exportAvailableMonths = useMemo(() => {
+    const months = new Set();
+    const currentMonth = getCurrentMonthKey();
+    if (exportYear === 'all' || currentMonth.startsWith(exportYear)) {
+      months.add(currentMonth);
+    }
+    salesOrders.forEach((order) => {
+      const key = parseOrderMonthKey(order?.rawDate, order?.detailDate || order?.date);
+      if (key && (exportYear === 'all' || key.startsWith(exportYear))) {
+        months.add(key);
       }
-
-      const entry = grouped.get(name);
-      const box = Number(order?.box) || 0;
-      const revenue = Number(order?.totalValue) || 0;
-      const delivered = isOrderDelivered(order);
-      const orderIncentive = calculateIncentive(config.method, rateValue, box, revenue);
-
-      entry.orderCount += 1;
-      if (delivered) entry.deliveredCount += 1;
-      const customerKey = getCustomerKey(order);
-      if (customerKey) entry.customerSet.add(customerKey);
-      entry.totalBox += box;
-      entry.totalRevenue += revenue;
-      entry.orders.push({
-        ...order,
-        box,
-        revenue,
-        delivered,
-        orderIncentive,
-      });
     });
+    return Array.from(months).sort((a, b) => b.localeCompare(a));
+  }, [salesOrders, exportYear]);
 
-    const query = searchSales.trim().toLowerCase();
+  const exportData = useMemo(() => {
+    const yearOrders = exportYear === 'all'
+      ? statusEligibleOrders
+      : statusEligibleOrders.filter(
+        (order) => parseOrderYearKey(order?.rawDate, order?.detailDate || order?.date) === exportYear
+      );
 
-    return Array.from(grouped.values())
-      .map((entry) => {
-        const incentive = calculateIncentive(config.method, rateValue, entry.totalBox, entry.totalRevenue);
-        const targetRatio = targetValue > 0 ? Math.round((entry.totalRevenue / targetValue) * 100) : null;
-        const targetReached = targetValue > 0 && entry.totalRevenue >= targetValue;
-        const avgOrderValue = entry.orderCount > 0 ? entry.totalRevenue / entry.orderCount : 0;
-        const contributionPercent = totalPeriodRevenueAll > 0
-          ? Math.round((entry.totalRevenue / totalPeriodRevenueAll) * 1000) / 10
-          : 0;
+    const monthOrders = exportMonth === 'all'
+      ? yearOrders
+      : yearOrders.filter(
+        (order) => parseOrderMonthKey(order?.rawDate, order?.detailDate || order?.date) === exportMonth
+      );
 
-        return {
-          name: entry.name,
-          orderCount: entry.orderCount,
-          deliveredCount: entry.deliveredCount,
-          uniqueCustomers: entry.customerSet.size,
-          totalBox: entry.totalBox,
-          totalRevenue: entry.totalRevenue,
-          avgOrderValue,
-          contributionPercent,
-          incentive,
-          targetRatio,
-          targetReached,
-          orders: entry.orders,
-        };
-      })
-      .filter((entry) => !query || entry.name.toLowerCase().includes(query))
-      .sort((a, b) => b.totalRevenue - a.totalRevenue || b.totalBox - a.totalBox);
-  }, [filteredOrders, config.method, rateValue, targetValue, searchSales, totalPeriodRevenueAll]);
+    const scopedOrders = exportDate
+      ? statusEligibleOrders.filter(
+        (order) => parseOrderIsoDate(order?.rawDate, order?.detailDate || order?.date) === exportDate
+      )
+      : monthOrders;
+
+    const yearlySourceOrders = exportDate
+      ? scopedOrders
+      : exportYear === 'all'
+        ? statusEligibleOrders
+        : yearOrders;
+
+    const daily = buildPeriodRecaps(scopedOrders, getDailyBucket, config.method, rateValue);
+    const weekly = buildPeriodRecaps(scopedOrders, getWeeklyBucket, config.method, rateValue);
+    const monthly = buildPeriodRecaps(
+      exportDate || exportMonth !== 'all' ? scopedOrders : yearOrders,
+      getMonthlyBucket,
+      config.method,
+      rateValue
+    );
+    const yearly = buildPeriodRecaps(yearlySourceOrders, getYearlyBucket, config.method, rateValue);
+    const periodLabel = exportDate
+      ? formatDailyLabel(exportDate)
+      : exportMonth !== 'all'
+        ? formatMonthLabel(exportMonth)
+        : exportYear !== 'all'
+          ? formatYearLabel(exportYear)
+          : 'Semua Periode';
+    const sales = buildSalespersonRecaps(scopedOrders, config.method, rateValue, targetValue, '');
+    const filePeriod = exportDate
+      ? exportDate
+      : exportMonth !== 'all'
+        ? exportMonth
+        : exportYear !== 'all'
+          ? `Tahun_${exportYear}`
+          : 'Semua_Periode';
+
+    return {
+      daily,
+      weekly,
+      monthly,
+      yearly,
+      sales,
+      matchedOrderCount: scopedOrders.length,
+      periodLabel,
+      filePeriod,
+    };
+  }, [statusEligibleOrders, exportYear, exportMonth, exportDate, config.method, rateValue, targetValue]);
 
   const summary = useMemo(() => {
     const customerSet = new Set();
+    const cityMap = new Map();
     salespersonRecaps.forEach((item) => {
       item.orders.forEach((ord) => {
         const key = getCustomerKey(ord);
         if (key) customerSet.add(key);
+
+        const cityInfo = getCityInfo(ord);
+        if (cityInfo) {
+          if (!cityMap.has(cityInfo.key)) {
+            cityMap.set(cityInfo.key, {
+              label: cityInfo.label,
+              orderCount: 0,
+              revenue: 0,
+            });
+          }
+          const cityEntry = cityMap.get(cityInfo.key);
+          cityEntry.orderCount += 1;
+          cityEntry.revenue += Number(ord?.totalValue) || 0;
+        }
       });
     });
 
@@ -657,6 +798,12 @@ export default function Insentif({
     const reachedCount = salespersonRecaps.filter((item) => item.targetReached).length;
     const avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
     const effectiveRatePercent = totalRevenue > 0 ? (totalIncentive / totalRevenue) * 100 : 0;
+    const topCity = Array.from(cityMap.values()).sort(
+      (a, b) => b.revenue - a.revenue || b.orderCount - a.orderCount
+    )[0] || null;
+    const topCitySharePercent = totalRevenue > 0 && topCity
+      ? (topCity.revenue / totalRevenue) * 100
+      : 0;
 
     return {
       totalRevenue,
@@ -664,6 +811,11 @@ export default function Insentif({
       totalOrders,
       deliveredCount,
       uniqueCustomers: customerSet.size,
+      uniqueCities: cityMap.size,
+      topCityName: topCity?.label || '',
+      topCityOrders: topCity?.orderCount || 0,
+      topCityRevenue: topCity?.revenue || 0,
+      topCitySharePercent,
       totalIncentive,
       reachedCount,
       avgOrderValue,
@@ -673,69 +825,93 @@ export default function Insentif({
   }, [salespersonRecaps]);
 
   useEffect(() => {
-    if (!detailSalesperson) return undefined;
+    if (!detailSalesperson && !showExportModal) return undefined;
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
-        setDetailSalesperson(null);
+        if (detailSalesperson) setDetailSalesperson(null);
+        else if (showExportModal) setShowExportModal(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [detailSalesperson]);
+  }, [detailSalesperson, showExportModal]);
 
   const showExportToast = (message) => {
     setExportFeedback(message);
     setTimeout(() => setExportFeedback(''), 4000);
   };
 
-  const handleExport = () => {
-    if (salespersonRecaps.length === 0) return;
-    const rows = salespersonRecaps.map((item, index) => ({
-      No: index + 1,
-      Salesperson: item.name,
-      Periode: activePeriodLabel,
-      'SO Valid': item.orderCount,
-      'SO Terkirim': item.deliveredCount,
-      'Pelanggan Unik': item.uniqueCustomers,
-      'Total Box': item.totalBox,
-      'Omzet (Rp)': Math.round(item.totalRevenue),
-      'Rata-rata / SO (Rp)': Math.round(item.avgOrderValue),
-      'Kontribusi Omzet (%)': `${item.contributionPercent}%`,
-      'Target Bulanan (Rp)': targetValue > 0 ? Math.round(targetValue) : 0,
-      'Capaian (%)': item.targetRatio !== null ? `${item.targetRatio}%` : 'Belum diatur',
-      'Estimasi Insentif (Rp)': Math.round(item.incentive),
-    }));
+  const openExportModal = () => {
+    setExportYear(selectedYear);
+    setExportMonth(selectedMonth);
+    setExportDate(selectedDate);
+    setShowExportModal(true);
+  };
 
-    const filePeriod = selectedDate
-      ? selectedDate
-      : selectedMonth !== 'all'
-        ? `${selectedMonth}${selectedWeek === 'all' ? '' : `_M${selectedWeek}`}`
-        : selectedYear !== 'all'
-          ? `Tahun_${selectedYear}${selectedWeek === 'all' ? '' : `_M${selectedWeek}`}`
-          : 'Semua_Periode';
+  const resetExportPeriods = () => {
+    setExportYear('all');
+    setExportMonth('all');
+    setExportDate('');
+  };
 
-    const fileName = `Rekap_Insentif_KIKY_${filePeriod}.xlsx`;
-    exportToExcel(rows, fileName, 'Rekap Insentif');
-    showExportToast(`File ${fileName} (${rows.length} sales) diunduh.`);
+  const handleExportToday = () => {
+    const today = getTodayIso();
+    setExportYear(today.slice(0, 4));
+    setExportMonth(today.slice(0, 7));
+    setExportDate(today);
+    setExportScope('daily');
+  };
+
+  const exportPlan = useMemo(() => {
+    const sheets = [];
+    if (exportScope === 'all_periods' || exportScope === 'daily') {
+      if (exportData.daily.length > 0) {
+        sheets.push({ name: 'Rekap Harian', data: buildPeriodExportRows(exportData.daily, 'daily') });
+      }
+    }
+    if (exportScope === 'all_periods' || exportScope === 'weekly') {
+      if (exportData.weekly.length > 0) {
+        sheets.push({ name: 'Rekap Mingguan', data: buildPeriodExportRows(exportData.weekly, 'weekly') });
+      }
+    }
+    if (exportScope === 'all_periods' || exportScope === 'monthly') {
+      if (exportData.monthly.length > 0) {
+        sheets.push({ name: 'Rekap Bulanan', data: buildPeriodExportRows(exportData.monthly, 'monthly') });
+      }
+    }
+    if (exportScope === 'all_periods' || exportScope === 'yearly') {
+      if (exportData.yearly.length > 0) {
+        sheets.push({ name: 'Rekap Tahunan', data: buildPeriodExportRows(exportData.yearly, 'yearly') });
+      }
+    }
+    if (includeSalesSheet && exportData.sales.length > 0) {
+      sheets.push({
+        name: 'Rincian Sales',
+        data: buildSalesExportRows(exportData.sales, exportData.periodLabel, targetValue),
+      });
+    }
+
+    const scopeSuffixMap = {
+      all_periods: 'Lengkap_Harian_Tahunan',
+      daily: 'Harian',
+      weekly: 'Mingguan',
+      monthly: 'Bulanan',
+      yearly: 'Tahunan',
+    };
+    const fileName = `Rekap_Insentif_${scopeSuffixMap[exportScope]}_${exportData.filePeriod}.xlsx`;
+    return { sheets, fileName };
+  }, [exportScope, includeSalesSheet, exportData, targetValue]);
+
+  const handleDownloadExcelModal = () => {
+    if (exportPlan.sheets.length === 0) return;
+    exportMultiSheetExcel(exportPlan.sheets, exportPlan.fileName);
+    setShowExportModal(false);
+    showExportToast(`File ${exportPlan.fileName} (${exportPlan.sheets.length} sheet) berhasil diunduh.`);
   };
 
   const handleExportPeriodRecap = () => {
     if (activePeriodRecaps.length === 0) return;
-
-    const rows = activePeriodRecaps.map((item, index) => ({
-      No: index + 1,
-      Periode: item.label,
-      ...(periodBreakdownMode === 'weekly' ? { 'Rentang Tanggal': item.rangeLabel } : {}),
-      'Sales Aktif': item.salesCount,
-      'Pelanggan Unik': item.uniqueCustomers,
-      'SO Valid': item.orderCount,
-      'SO Terkirim': item.deliveredCount,
-      'Total Box': item.totalBox,
-      'Omzet (Rp)': Math.round(item.totalRevenue),
-      'Rata-rata / SO (Rp)': Math.round(item.avgOrderValue),
-      'Estimasi Insentif (Rp)': Math.round(item.incentive),
-    }));
-
+    const rows = buildPeriodExportRows(activePeriodRecaps, periodBreakdownMode);
     const fileName = `Rekap_Insentif_${activeModeMeta.exportSuffix}_KIKY.xlsx`;
     exportToExcel(rows, fileName, `Rekap ${activeModeMeta.exportSuffix}`);
     showExportToast(`File ${fileName} (${rows.length} periode) diunduh.`);
@@ -834,12 +1010,12 @@ export default function Insentif({
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={handleExport}
-            disabled={salespersonRecaps.length === 0}
+            onClick={openExportModal}
+            disabled={statusEligibleOrders.length === 0}
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 transition-colors motion-reduce:transition-none cursor-pointer ${focusRingClass}`}
           >
-            <Download className="h-4 w-4 text-slate-600 dark:text-slate-300" aria-hidden="true" />
-            <span>Ekspor Excel</span>
+            <FileSpreadsheet className="h-4 w-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+            <span>Cetak Excel</span>
           </button>
 
           {onOpenSales && (
@@ -1155,13 +1331,15 @@ export default function Insentif({
         </div>
 
         <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0c1e33] p-4">
-          <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Volume &amp; Pengiriman</p>
+          <p className="text-xs font-medium text-slate-600 dark:text-slate-300">Sebaran Wilayah</p>
           <p className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-            {summary.totalBox.toLocaleString('id-ID')}{' '}
-            <span className="text-xs font-normal text-slate-600 dark:text-slate-300">box</span>
+            {summary.uniqueCities.toLocaleString('id-ID')}{' '}
+            <span className="text-xs font-normal text-slate-600 dark:text-slate-300">kota</span>
           </p>
           <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
-            {summary.deliveredCount} SO terkirim dari {summary.totalOrders} SO &middot; {activePeriodLabel}
+            {summary.topCityName
+              ? `Teratas: ${summary.topCityName} (${summary.topCityOrders} SO · ${summary.topCitySharePercent.toFixed(1)}% omzet)`
+              : `Belum ada sebaran wilayah · ${activePeriodLabel}`}
           </p>
         </div>
 
@@ -1798,6 +1976,269 @@ export default function Insentif({
                 className={`min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${focusRingClass}`}
               >
                 Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Cetak Rekap Insentif ke Excel */}
+      {showExportModal && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4"
+          onClick={() => setShowExportModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="insentif-export-title"
+            aria-describedby="insentif-export-desc"
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0c1e33] shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-4">
+              <div className="space-y-0.5">
+                <h2 id="insentif-export-title" className="text-base font-bold text-slate-900 dark:text-white">
+                  Cetak Rekap Insentif ke Excel
+                </h2>
+                <p id="insentif-export-desc" className="text-xs text-slate-600 dark:text-slate-300">
+                  Pilih tanggal, bulan, tahun, dan rentang rekap yang ingin dicetak dalam file .xlsx.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowExportModal(false)}
+                aria-label="Tutup dialog cetak Excel"
+                className={`min-h-[44px] min-w-[44px] -mr-2 -mt-2 inline-flex shrink-0 items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white cursor-pointer ${focusRingClass}`}
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto px-5 py-4 space-y-4">
+              {/* Pilihan Tanggal, Bulan & Tahun Khusus Cetak */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#081524] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Pilih Tanggal, Bulan &amp; Tahun
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {exportData.matchedOrderCount} SO valid ditemukan untuk periode {exportData.periodLabel}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleExportToday}
+                      className={`min-h-[44px] inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${focusRingClass}`}
+                    >
+                      <Calendar className="h-3 w-3" aria-hidden="true" />
+                      Hari Ini
+                    </button>
+                    {(exportYear !== 'all' || exportMonth !== 'all' || exportDate) && (
+                      <button
+                        type="button"
+                        onClick={resetExportPeriods}
+                        className={`min-h-[44px] inline-flex items-center rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${focusRingClass}`}
+                      >
+                        Reset Semua
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label
+                      htmlFor="export-modal-year"
+                      className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Tahun
+                    </label>
+                    <select
+                      id="export-modal-year"
+                      value={exportYear}
+                      onChange={(e) => {
+                        const nextYear = e.target.value;
+                        setExportYear(nextYear);
+                        if (nextYear !== 'all' && exportMonth !== 'all' && !exportMonth.startsWith(nextYear)) {
+                          setExportMonth('all');
+                        }
+                        if (nextYear !== 'all' && exportDate && !exportDate.startsWith(nextYear)) {
+                          setExportDate('');
+                        }
+                      }}
+                      className={`min-h-[44px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 cursor-pointer ${focusRingClass}`}
+                    >
+                      <option value="all">Semua Tahun</option>
+                      {availableYears.map((yearKey) => (
+                        <option key={yearKey} value={yearKey}>
+                          {yearKey}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="export-modal-month"
+                      className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Bulan
+                    </label>
+                    <select
+                      id="export-modal-month"
+                      value={exportMonth}
+                      onChange={(e) => {
+                        const nextMonth = e.target.value;
+                        setExportMonth(nextMonth);
+                        if (nextMonth !== 'all') {
+                          setExportYear(nextMonth.slice(0, 4));
+                        }
+                        setExportDate('');
+                      }}
+                      className={`min-h-[44px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 cursor-pointer ${focusRingClass}`}
+                    >
+                      <option value="all">Semua Bulan</option>
+                      {exportAvailableMonths.map((monthKey) => (
+                        <option key={monthKey} value={monthKey}>
+                          {formatMonthLabel(monthKey)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="export-modal-date"
+                      className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      Tanggal
+                    </label>
+                    <input
+                      id="export-modal-date"
+                      type="date"
+                      value={exportDate}
+                      onChange={(e) => {
+                        const nextDate = e.target.value;
+                        setExportDate(nextDate);
+                        if (nextDate) {
+                          setExportYear(nextDate.slice(0, 4));
+                          setExportMonth(nextDate.slice(0, 7));
+                        }
+                      }}
+                      className={`min-h-[44px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-100 ${focusRingClass}`}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2" role="radiogroup" aria-label="Pilih rentang rekap Excel">
+                {[
+                  {
+                    id: 'all_periods',
+                    title: 'Lengkap (Harian s.d. Tahunan)',
+                    desc: '1 file Excel berisi sheet Harian, Mingguan, Bulanan, dan Tahunan sekaligus.',
+                    countLabel: `${exportData.daily.length + exportData.weekly.length + exportData.monthly.length + exportData.yearly.length} baris total`,
+                  },
+                  {
+                    id: 'daily',
+                    title: 'Rekap Harian',
+                    desc: `Rincian per tanggal (${exportData.periodLabel}).`,
+                    countLabel: `${exportData.daily.length} hari`,
+                  },
+                  {
+                    id: 'weekly',
+                    title: 'Rekap Mingguan',
+                    desc: `Rincian Minggu 1-5 (${exportData.periodLabel}).`,
+                    countLabel: `${exportData.weekly.length} minggu`,
+                  },
+                  {
+                    id: 'monthly',
+                    title: 'Rekap Bulanan',
+                    desc: `Rincian per bulan (${exportDate ? exportData.periodLabel : formatYearLabel(exportYear)}).`,
+                    countLabel: `${exportData.monthly.length} bulan`,
+                  },
+                  {
+                    id: 'yearly',
+                    title: 'Rekap Tahunan',
+                    desc: `Perbandingan performa tahunan (${exportDate ? exportData.periodLabel : formatYearLabel(exportYear)}).`,
+                    countLabel: `${exportData.yearly.length} tahun`,
+                  },
+                ].map((opt) => {
+                  const selected = exportScope === opt.id;
+                  return (
+                    <label
+                      key={opt.id}
+                      className={`flex min-h-[44px] items-start gap-3 rounded-lg border p-3 transition-colors cursor-pointer ${
+                        selected
+                          ? 'border-emerald-600 dark:border-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/35'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#081524] hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="insentif-export-scope"
+                        checked={selected}
+                        onChange={() => setExportScope(opt.id)}
+                        className="mt-1 h-4 w-4 accent-emerald-600 cursor-pointer"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white">{opt.title}</span>
+                          <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                            {opt.countLabel}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">{opt.desc}</p>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <label className="flex min-h-[44px] items-center gap-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-[#081524] px-3 py-2.5 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeSalesSheet}
+                  onChange={(e) => setIncludeSalesSheet(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-600 cursor-pointer"
+                />
+                <span>
+                  Sertakan sheet <strong>Rincian per Sales</strong> ({exportData.sales.length} sales)
+                </span>
+              </label>
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#081524] p-3 space-y-1 text-[11px]">
+                <p className="font-semibold text-slate-800 dark:text-slate-200 break-all">
+                  File: {exportPlan.fileName}
+                </p>
+                <p className="text-slate-600 dark:text-slate-300">
+                  Sheet ({exportPlan.sheets.length}):{' '}
+                  {exportPlan.sheets.length > 0
+                    ? exportPlan.sheets.map((s) => s.name).join(', ')
+                    : 'Tidak ada data'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#081524] px-5 py-3.5">
+              <button
+                type="button"
+                onClick={() => setShowExportModal(false)}
+                className={`min-h-[44px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0c1e33] px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer ${focusRingClass}`}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={exportPlan.sheets.length === 0}
+                onClick={handleDownloadExcelModal}
+                className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-700 dark:bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-800 dark:hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${focusRingClass}`}
+              >
+                <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+                <span>Unduh Excel (.xlsx)</span>
               </button>
             </div>
           </div>
