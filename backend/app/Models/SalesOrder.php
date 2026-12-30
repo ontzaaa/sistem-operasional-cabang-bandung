@@ -11,12 +11,14 @@ class SalesOrder extends Model
 {
     protected $fillable = [
         'nomor_so',
+        'no_po',
         'tanggal_so',
         'customer_id',
         'user_id',
         'metode_pembayaran',
         'keterangan',
         'status',
+        'status_pembayaran',
         'subtotal',
         'grand_total',
     ];

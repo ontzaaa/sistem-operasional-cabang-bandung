@@ -72,7 +72,19 @@ class MasterDataController extends Controller
             'email'          => ['nullable', 'email', 'max:255'],
         ]);
 
-        $customer = DB::transaction(function () use ($validated) {
+        $normalizedNama = preg_replace('/\s+/', ' ', trim($validated['nama_pelanggan']));
+        $duplicateNama = Customer::whereRaw('LOWER(TRIM(nama_pelanggan)) = ?', [mb_strtolower($normalizedNama)])->exists();
+        if ($duplicateNama) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Nama toko / pelanggan sudah terdaftar di database.',
+                'errors'  => [
+                    'nama_pelanggan' => ['Nama toko / pelanggan tidak boleh ganda.'],
+                ],
+            ], 422);
+        }
+
+        $customer = DB::transaction(function () use ($validated, $normalizedNama) {
             $kode = $validated['kode_pelanggan'] ?? null;
 
             if (empty($kode)) {
@@ -81,7 +93,7 @@ class MasterDataController extends Controller
 
             return Customer::create([
                 'kode_pelanggan' => trim($kode),
-                'nama_pelanggan' => trim($validated['nama_pelanggan']),
+                'nama_pelanggan' => $normalizedNama,
                 'alamat'         => $validated['alamat'] ?? null,
                 'kota'           => $validated['kota'] ?? null,
                 'no_telepon'     => $validated['no_telepon'] ?? null,
@@ -125,11 +137,25 @@ class MasterDataController extends Controller
             'email'          => ['nullable', 'email', 'max:255'],
         ]);
 
+        $normalizedNama = preg_replace('/\s+/', ' ', trim($validated['nama_pelanggan']));
+        $duplicateNama = Customer::where('id', '!=', $customer->id)
+            ->whereRaw('LOWER(TRIM(nama_pelanggan)) = ?', [mb_strtolower($normalizedNama)])
+            ->exists();
+        if ($duplicateNama) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Nama toko / pelanggan sudah digunakan oleh data lain.',
+                'errors'  => [
+                    'nama_pelanggan' => ['Nama toko / pelanggan tidak boleh ganda.'],
+                ],
+            ], 422);
+        }
+
         $customer->update([
             'kode_pelanggan' => isset($validated['kode_pelanggan'])
                 ? trim($validated['kode_pelanggan'])
                 : $customer->kode_pelanggan,
-            'nama_pelanggan' => trim($validated['nama_pelanggan']),
+            'nama_pelanggan' => $normalizedNama,
             'alamat'         => $validated['alamat'] ?? null,
             'kota'           => $validated['kota'] ?? null,
             'no_telepon'     => $validated['no_telepon'] ?? null,

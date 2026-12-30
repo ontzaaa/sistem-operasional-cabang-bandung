@@ -5,11 +5,13 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Barang;
 use App\Models\SalesOrder;
+use App\Services\SuratJalanNumberService;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class SalesOrderController extends Controller
@@ -72,12 +74,14 @@ class SalesOrderController extends Controller
             ->select([
                 'so.id',
                 'so.nomor_so',
+                'so.no_po',
                 'so.tanggal_so',
                 'so.customer_id',
                 'so.user_id',
                 'so.metode_pembayaran',
                 'so.keterangan',
                 'so.status',
+                'so.status_pembayaran',
                 'so.subtotal',
                 'so.grand_total',
                 'so.created_at',
@@ -93,6 +97,8 @@ class SalesOrderController extends Controller
                 'pg.nomor_surat_jalan as pg_nomor_surat_jalan',
                 'pg.status_pengiriman as pg_status_pengiriman',
                 'pg.petugas_id as pg_petugas_id',
+                'pg.waktu_picking as pg_waktu_picking',
+                'pg.waktu_packing as pg_waktu_packing',
                 'pg.nama_kurir as pg_nama_kurir',
                 'pg.no_polisi as pg_no_polisi',
                 'pg.keterangan as pg_keterangan',
@@ -171,12 +177,14 @@ class SalesOrderController extends Controller
         $items = $rows->map(fn ($row) => [
             'id'                 => $row->id,
             'nomor_so'           => $row->nomor_so,
+            'no_po'              => $row->no_po,
             'tanggal_so'         => $row->tanggal_so,
             'customer_id'        => $row->customer_id,
             'user_id'            => $row->user_id,
             'metode_pembayaran'  => $row->metode_pembayaran,
             'keterangan'         => $row->keterangan,
             'status'             => $row->status,
+            'status_pembayaran'  => $row->status_pembayaran ?? 'Belum_Lunas',
             'subtotal'           => $row->subtotal !== null ? (float) $row->subtotal : 0.0,
             'grand_total'        => $row->grand_total !== null ? (float) $row->grand_total : 0.0,
             'created_at'         => $row->created_at,
@@ -198,6 +206,8 @@ class SalesOrderController extends Controller
                 'nomor_surat_jalan' => $row->pg_nomor_surat_jalan,
                 'status_pengiriman' => $row->pg_status_pengiriman,
                 'petugas_id'        => $row->pg_petugas_id,
+                'waktu_picking'     => $row->pg_waktu_picking,
+                'waktu_packing'     => $row->pg_waktu_packing,
                 'nama_kurir'        => $row->pg_nama_kurir,
                 'no_polisi'         => $row->pg_no_polisi,
                 'keterangan'        => $row->pg_keterangan,
@@ -253,37 +263,45 @@ class SalesOrderController extends Controller
     }
 
     // =========================================================================
-    // STORE — Buat SO baru
+    // NEXT SURAT JALAN — Ambil saran No. Surat Jalan lanjutan dari data terakhir
+    // =========================================================================
+    public function nextSuratJalan(SuratJalanNumberService $sjService)
+    {
+        $lastRecorded = $sjService->getLatestRecorded();
+        $nextNumber   = $sjService->incrementNumber($lastRecorded, $sjService->collectUsedNumbers());
+
+        return response()->json([
+            'status' => true,
+            'data'   => [
+                'last_no_surat_jalan' => $lastRecorded,
+                'next_no_surat_jalan' => $nextNumber,
+            ],
+        ], 200);
+    }
+
+    // =========================================================================
+    // STORE — Buat SO baru (No. Invoice diisi manual oleh bagian Penjualan)
     // 1. Validasi carton & pack   2. Validasi harga & subtotal
     // 5. Hak akses via route middleware divisi:penjualan,admin
     // =========================================================================
     public function store(Request $request)
     {
-        $validated = $request->validate($this->detailRules());
+        if ($request->has('nomor_so')) {
+            $request->merge([
+                'nomor_so' => trim((string) $request->input('nomor_so')),
+            ]);
+        }
+
+        $validated = $request->validate($this->detailRules(), $this->validationMessages());
 
         // 5. Validasi duplikasi barang dalam satu SO
         $this->validasiDuplikasiBarang($validated['details']);
 
         $salesOrder = DB::transaction(function () use ($validated) {
 
-            // Generate nomor SO otomatis dengan advisory lock (hindari race condition)
-            $tanggalNomor = str_replace('-', '', $validated['tanggal_so']);
-            $prefix       = 'SO-' . $tanggalNomor . '-';
-
-            DB::select('SELECT pg_advisory_xact_lock(?)', [crc32($tanggalNomor)]);
-
-            $nomorTerakhir = SalesOrder::where('nomor_so', 'like', $prefix . '%')
-                ->orderByDesc('nomor_so')
-                ->value('nomor_so');
-
-            $nomorUrut = $nomorTerakhir
-                ? ((int) substr($nomorTerakhir, strlen($prefix))) + 1
-                : 1;
-
-            $nomorSO = $prefix . str_pad($nomorUrut, 4, '0', STR_PAD_LEFT);
-
             $salesOrder = SalesOrder::create([
-                'nomor_so'          => $nomorSO,
+                'nomor_so'          => $validated['nomor_so'],
+                'no_po'             => $validated['no_po'] ?? null,
                 'tanggal_so'        => $validated['tanggal_so'],
                 'customer_id'       => $validated['customer_id'],
                 'user_id'           => Auth::id(),
@@ -330,7 +348,13 @@ class SalesOrderController extends Controller
     // =========================================================================
     public function update(Request $request, int $id)
     {
-        $validated = $request->validate($this->detailRules());
+        if ($request->has('nomor_so')) {
+            $request->merge([
+                'nomor_so' => trim((string) $request->input('nomor_so')),
+            ]);
+        }
+
+        $validated = $request->validate($this->detailRules($id), $this->validationMessages());
 
         // 5. Validasi duplikasi barang dalam satu SO
         $this->validasiDuplikasiBarang($validated['details']);
@@ -357,6 +381,8 @@ class SalesOrderController extends Controller
                 ->all();
 
             $salesOrder->update([
+                'nomor_so'          => $validated['nomor_so'],
+                'no_po'             => $validated['no_po'] ?? null,
                 'tanggal_so'        => $validated['tanggal_so'],
                 'customer_id'       => $validated['customer_id'],
                 'metode_pembayaran' => $validated['metode_pembayaran'] ?? null,
@@ -498,7 +524,13 @@ class SalesOrderController extends Controller
                     ]);
                 }
             } else {
-                $salesOrder->update(['status' => 'Diproses']);
+                $updateOrder = ['status' => 'Diproses'];
+                if ($target === 'Terkirim (Lunas)') {
+                    $updateOrder['status_pembayaran'] = 'Lunas';
+                } elseif ($target === 'Terkirim (Belum Lunas)') {
+                    $updateOrder['status_pembayaran'] = 'Belum_Lunas';
+                }
+                $salesOrder->update($updateOrder);
                 $pg = $salesOrder->pengirimanGudang;
                 if ($pg) {
                     $pg->update([
@@ -529,24 +561,116 @@ class SalesOrderController extends Controller
     }
 
     // =========================================================================
+    // UPDATE PAYMENT STATUS — Ubah status pembayaran (Lunas / Belum_Lunas)
+    // =========================================================================
+    public function updatePaymentStatus(Request $request, int $id)
+    {
+        $validated = $request->validate([
+            'status_pembayaran' => ['required', 'string', 'in:Lunas,Belum_Lunas'],
+        ]);
+
+        $salesOrder = SalesOrder::find($id);
+
+        if (!$salesOrder) {
+            return response()->json([
+                'status'  => false,
+                'message' => 'Sales Order tidak ditemukan.',
+            ], 404);
+        }
+
+        if ($salesOrder->status === 'Cancelled') {
+            throw ValidationException::withMessages([
+                'status_pembayaran' => 'Sales Order yang sudah dibatalkan tidak dapat diubah status pembayarannya.',
+            ]);
+        }
+
+        $salesOrder->update([
+            'status_pembayaran' => $validated['status_pembayaran'],
+        ]);
+
+        $salesOrder->load([
+            'customer',
+            'user',
+            'detailSalesOrder.barang',
+            'pengirimanGudang',
+        ]);
+
+        return response()->json([
+            'status'  => true,
+            'message' => 'Status pembayaran Sales Order berhasil diperbarui.',
+            'data'    => $salesOrder,
+        ], 200);
+    }
+
+    // =========================================================================
+    // DESTROY — Hapus Sales Order beserta detail item dan pengiriman terkait
+    // =========================================================================
+    public function destroy(int $id)
+    {
+        $deleted = DB::transaction(function () use ($id) {
+            $salesOrder = SalesOrder::whereKey($id)->lockForUpdate()->first();
+
+            if (!$salesOrder) {
+                throw new HttpResponseException(response()->json([
+                    'status'  => false,
+                    'message' => 'Sales Order tidak ditemukan.',
+                ], 404));
+            }
+
+            $nomorSo = $salesOrder->nomor_so;
+
+            $salesOrder->detailSalesOrder()->delete();
+            $salesOrder->pengirimanGudang()->delete();
+            $salesOrder->delete();
+
+            return [
+                'id'       => $id,
+                'nomor_so' => $nomorSo,
+            ];
+        });
+
+        return response()->json([
+            'status'  => true,
+            'message' => "Sales Order {$deleted['nomor_so']} berhasil dihapus.",
+            'data'    => $deleted,
+        ], 200);
+    }
+
+    // =========================================================================
     // PRIVATE — Aturan validasi request (dipakai store & update)
     // =========================================================================
-    private function detailRules(): array
+    private function detailRules(?int $ignoreSalesOrderId = null): array
     {
         return [
+            'nomor_so'            => [
+                'required',
+                'string',
+                'max:50',
+                Rule::unique('sales_orders', 'nomor_so')->ignore($ignoreSalesOrderId),
+            ],
+            'no_po'               => ['nullable', 'string', 'max:100'],
             'tanggal_so'          => ['required', 'date_format:Y-m-d'],
             'customer_id'         => ['required', 'integer', 'exists:customers,id'],
             'metode_pembayaran'   => ['nullable', 'string', 'max:100'],
             'keterangan'          => ['nullable', 'string'],
             'details'             => ['required', 'array', 'min:1'],
             'details.*.barang_id' => ['required', 'integer', 'exists:barang,id'],
-            // 1. Carton minimal 1
-            'details.*.carton'    => ['required', 'integer', 'min:1'],
-            // 1. Pack minimal 0 — validasi logis (pack = carton × pack_per_carton)
-            //    dilakukan secara manual di simpanDetails()
-            'details.*.pack'      => ['required', 'integer', 'min:0'],
+            // 1. Quantity (pcs) opsional jika memesan langsung per pcs;
+            //    jika kosong, pakai mode kemasan carton (min 1) & pack
+            'details.*.quantity'  => ['nullable', 'numeric', 'gt:0'],
+            'details.*.satuan'    => ['nullable', 'in:carton,pack,pcs'],
+            'details.*.carton'    => ['required_without:details.*.quantity', 'nullable', 'numeric', 'min:0'],
+            'details.*.pack'      => ['required_without:details.*.quantity', 'nullable', 'numeric', 'min:0'],
             // 2. Harga opsional input manual; jika tidak diisi ambil dari master
             'details.*.harga'     => ['nullable', 'numeric', 'gt:0'],
+        ];
+    }
+
+    private function validationMessages(): array
+    {
+        return [
+            'nomor_so.required' => 'No. Invoice / SO wajib diisi secara manual.',
+            'nomor_so.unique'   => 'No. Invoice / SO sudah terdaftar. Gunakan nomor lain.',
         ];
     }
 
@@ -567,25 +691,31 @@ class SalesOrderController extends Controller
 
     // =========================================================================
     // PRIVATE — Pastikan SO masih bisa diedit / dibatalkan
-    // 4. Blokir jika status bukan Submitted, atau sudah diproses Gudang
-    //    (SO hasil import belum punya record pengirimanGudang -> masih boleh diedit)
+    // 4. Blokir jika status Cancelled, atau sudah diambil/diproses petugas Gudang
+    //    (SO dengan status awal dari Penjualan tanpa tindakan picking/packing Gudang tetap boleh diedit)
     // =========================================================================
     private function pastikanBisaDiedit(SalesOrder $salesOrder): void
     {
-        $statusGudang = $salesOrder->pengirimanGudang?->status_pengiriman;
+        $pengiriman   = $salesOrder->pengirimanGudang;
+        $statusGudang = $pengiriman?->status_pengiriman;
 
-        $belumDiprosesGudang =
-            $salesOrder->pengirimanGudang === null ||
-            $statusGudang === 'Menunggu_Picking';
+        $sudahDiprosesPetugasGudang =
+            $pengiriman !== null && (
+                $pengiriman->petugas_id !== null ||
+                $pengiriman->waktu_picking !== null ||
+                $pengiriman->waktu_packing !== null
+            );
 
         $bisaDiedit =
-            $salesOrder->status === 'Submitted' &&
-            $belumDiprosesGudang;
+            $salesOrder->status !== 'Cancelled' &&
+            !$sudahDiprosesPetugasGudang;
 
         if (!$bisaDiedit) {
             throw ValidationException::withMessages([
-                'status' => 'Sales Order tidak dapat diubah karena sudah diproses oleh Gudang' .
-                    ($statusGudang ? " (status gudang: {$statusGudang})." : '.'),
+                'status' => $salesOrder->status === 'Cancelled'
+                    ? 'Sales Order yang sudah dibatalkan tidak dapat diubah.'
+                    : 'Sales Order tidak dapat diubah karena sudah diproses oleh Gudang' .
+                        ($statusGudang ? " (status gudang: {$statusGudang})." : '.'),
             ]);
         }
     }
@@ -623,23 +753,44 @@ class SalesOrderController extends Controller
                 ? (int) $barang->isi_per_pack
                 : max(1, (int) ($barang->isi_per_box ?? 1));
 
-            $carton = (int) $detail['carton'];
-            $pack   = (int) $detail['pack'];
+            $hasExplicitQty = array_key_exists('quantity', $detail) && $detail['quantity'] !== null;
 
-            // 1. Validasi pack = carton × pack_per_carton
-            $packSeharusnya = $carton * $packPerCarton;
+            if ($hasExplicitQty) {
+                $quantity = round((float) $detail['quantity'], 2);
+                $pack = (array_key_exists('pack', $detail) && $detail['pack'] !== null)
+                    ? round((float) $detail['pack'], 2)
+                    : round($quantity / $isiPerPack, 2);
+                $carton = (array_key_exists('carton', $detail) && $detail['carton'] !== null)
+                    ? round((float) $detail['carton'], 2)
+                    : round($pack / $packPerCarton, 2);
+                $satuan = strtolower((string) ($detail['satuan'] ?? 'pcs'));
+            } else {
+                $carton = (int) round((float) ($detail['carton'] ?? 0));
+                $pack   = (int) round((float) ($detail['pack'] ?? 0));
 
-            if ($pack !== $packSeharusnya) {
-                throw ValidationException::withMessages([
-                    "details.$index.pack" =>
-                        "Barang [{$barang->kode_barang}]: Jumlah Pack harus " .
-                        "{$packSeharusnya} (= {$carton} Carton × {$packPerCarton} Pack/Carton), " .
-                        "bukan {$pack}.",
-                ]);
+                if ($carton < 1) {
+                    throw ValidationException::withMessages([
+                        "details.$index.carton" =>
+                            "Barang [{$barang->kode_barang}]: Carton minimal 1 jika Quantity PCS tidak diisi.",
+                    ]);
+                }
+
+                // 1. Validasi pack = carton × pack_per_carton
+                $packSeharusnya = $carton * $packPerCarton;
+
+                if ($pack !== $packSeharusnya) {
+                    throw ValidationException::withMessages([
+                        "details.$index.pack" =>
+                            "Barang [{$barang->kode_barang}]: Jumlah Pack harus " .
+                            "{$packSeharusnya} (= {$carton} Carton × {$packPerCarton} Pack/Carton), " .
+                            "bukan {$pack}.",
+                    ]);
+                }
+
+                // Quantity dalam PCS dihitung otomatis
+                $quantity = $pack * $isiPerPack;
+                $satuan   = 'pcs';
             }
-
-            // Quantity dalam PCS dihitung otomatis
-            $quantity = $pack * $isiPerPack;
 
             // 2. Prioritas harga: input manual → harga lama (update) → harga master
             $harga = $detail['harga'] ?? $hargaLama[$barang->id] ?? $barang->harga;
@@ -658,7 +809,7 @@ class SalesOrderController extends Controller
             $salesOrder->detailSalesOrder()->create([
                 'barang_id'                => $barang->id,
                 'quantity'                 => $quantity,
-                'satuan'                   => 'pcs',
+                'satuan'                   => $satuan,
                 'carton'                   => $carton,
                 'pack'                     => $pack,
                 'harga'                    => $harga,

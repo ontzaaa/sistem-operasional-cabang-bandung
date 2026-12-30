@@ -48,13 +48,16 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::middleware('divisi:penjualan,admin')->group(function () {
 
         // Sales Order (CRUD)
-        Route::get('/sales-orders',                [SalesOrderController::class, 'index']);
-        Route::post('/sales-orders',             [SalesOrderController::class, 'store']);
-        Route::get('/sales-orders/{id}',         [SalesOrderController::class, 'show']);
-        Route::put('/sales-orders/{id}',         [SalesOrderController::class, 'update']);
+        Route::get('/sales-orders',                    [SalesOrderController::class, 'index']);
+        Route::get('/sales-orders/next-surat-jalan',   [SalesOrderController::class, 'nextSuratJalan']);
+        Route::post('/sales-orders',                   [SalesOrderController::class, 'store']);
+        Route::get('/sales-orders/{id}',               [SalesOrderController::class, 'show']);
+        Route::put('/sales-orders/{id}',               [SalesOrderController::class, 'update']);
+        Route::delete('/sales-orders/{id}',            [SalesOrderController::class, 'destroy']);
         // 4. Batalkan SO — hanya jika belum diproses gudang
-        Route::patch('/sales-orders/{id}/cancel', [SalesOrderController::class, 'cancel']);
-        Route::patch('/sales-orders/{id}/status', [SalesOrderController::class, 'updateStatus']);
+        Route::patch('/sales-orders/{id}/cancel',         [SalesOrderController::class, 'cancel']);
+        Route::patch('/sales-orders/{id}/status',         [SalesOrderController::class, 'updateStatus']);
+        Route::patch('/sales-orders/{id}/payment-status', [SalesOrderController::class, 'updatePaymentStatus']);
 
         // Import Excel
         Route::post('/import/sales-orders', [ImportController::class, 'importSalesOrder']);
@@ -64,14 +67,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/master/customers',       [MasterDataController::class, 'customers']);
         Route::post('/master/customers',      [MasterDataController::class, 'storeCustomer']);
         Route::put('/master/customers/{id}',  [MasterDataController::class, 'updateCustomer']);
+        Route::get('/master/barang',          [MasterDataController::class, 'barang']);
         Route::put('/master/barang/{id}',     [MasterDataController::class, 'updateBarang']);
-    });
-
-    // --------------------------------------------------------
-    // MASTER BARANG (Baca untuk Penjualan, Gudang, dan Admin)
-    // --------------------------------------------------------
-    Route::middleware('divisi:penjualan,gudang,admin')->group(function () {
-        Route::get('/master/barang', [MasterDataController::class, 'barang']);
     });
 
     // --------------------------------------------------------
